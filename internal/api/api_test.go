@@ -26,7 +26,7 @@ func TestRoutesAreWired(t *testing.T) {
 		"/healthz", "/readyz", "/api/institutions", "/api/institutions/GTEST",
 		"/api/institutions/GTEST/stats",
 		"/api/grants", "/api/grants/due", "/api/grants/0", "/api/grants/0/terms",
-		"/api/activity", "/api/activity/stream", "/api/stats",
+		"/api/activity", "/api/activity/stream", "/api/stats", "/api/stats/timeseries",
 	}
 	for _, p := range paths {
 		req := httptest.NewRequest(http.MethodGet, p, nil)

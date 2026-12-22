@@ -32,6 +32,9 @@ type Server struct {
 	broker        *activity.Broker
 	readyMaxStale time.Duration
 	statsCacheTTL time.Duration
+
+	rateLimitPerMinute int
+	rateLimitBurst     int
 }
 
 func New(st *store.Store) *Server {
@@ -61,6 +64,24 @@ func (s *Server) SetActivityBroker(b *activity.Broker) *Server {
 	return s
 }
 
+// WithRateLimit enables per-client token-bucket rate limiting on the handler
+// built by RoutesWithCORS. perMinute is the sustained request budget per
+// client and burst is the bucket size; a non-positive perMinute disables
+// limiting. A non-positive burst falls back to perMinute.
+func (s *Server) WithRateLimit(perMinute, burst int) *Server {
+	if perMinute <= 0 {
+		s.rateLimitPerMinute = 0
+		s.rateLimitBurst = 0
+		return s
+	}
+	if burst < 1 {
+		burst = perMinute
+	}
+	s.rateLimitPerMinute = perMinute
+	s.rateLimitBurst = burst
+	return s
+}
+
 // route is one method+pattern+handler binding. Keeping the full list in one
 // place lets routesMux register them and the OpenAPI drift test enumerate the
 // exact set that must appear in the spec.
@@ -85,6 +106,7 @@ func (s *Server) routes() []route {
 		{"GET", "/api/activity", s.activity},
 		{"GET", "/api/activity/stream", s.activityStream},
 		{"GET", "/api/stats", s.stats},
+		{"GET", "/api/stats/timeseries", s.statsTimeseries},
 		{"GET", "/api/indexer", s.indexer},
 		{"GET", "/openapi.json", s.openapi},
 	}
@@ -131,6 +153,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"GET /api/activity?limit=&cursor=",
 			"GET /api/activity/stream",
 			"GET /api/stats",
+			"GET /api/stats/timeseries?days=",
 			"GET /api/indexer",
 			"GET /metrics",
 			"GET /openapi.json",
@@ -199,6 +222,11 @@ func (s *Server) institutions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	fields, err := parseFields(r.URL.Query().Get("fields"), jsonFieldNames(store.Institution{}))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if cursor != "" {
 		if _, _, err := store.DecodeInstitutionCursor(cursor); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid cursor")
@@ -210,7 +238,11 @@ func (s *Server) institutions(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, "list institutions", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)})
+	body := map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)}
+	if fields != nil {
+		body["items"] = projectFields(items, fields)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) institution(w http.ResponseWriter, r *http.Request) {
@@ -246,19 +278,28 @@ func (s *Server) grants(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	q := r.URL.Query()
+	fields, err := parseFields(q.Get("fields"), jsonFieldNames(store.Grant{}))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if cursor != "" {
 		if _, err := store.DecodeGrantCursor(cursor); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid cursor")
 			return
 		}
 	}
-	q := r.URL.Query()
 	items, next, err := s.store.GrantsPage(r.Context(), q.Get("sponsor"), q.Get("institution"), q.Get("status"), cursor, limit)
 	if err != nil {
 		writeInternal(w, r, "list grants", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)})
+	body := map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)}
+	if fields != nil {
+		body["items"] = projectFields(items, fields)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // dueTerms serves the settlement queue: the terms releasable as of now (or a
@@ -281,12 +322,21 @@ func (s *Server) dueTerms(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "limit must be an integer between 1 and 200")
 		return
 	}
+	fields, err := parseFields(r.URL.Query().Get("fields"), jsonFieldNames(store.DueTerm{}))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	items, err := s.store.DueTerms(r.Context(), now, limit)
 	if err != nil {
 		writeInternal(w, r, "due terms", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "as_of": now})
+	body := map[string]any{"items": items, "as_of": now}
+	if fields != nil {
+		body["items"] = projectFields(items, fields)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) grant(w http.ResponseWriter, r *http.Request) {
@@ -311,6 +361,11 @@ func (s *Server) terms(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	fields, err := parseFields(r.URL.Query().Get("fields"), jsonFieldNames(store.Term{}))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if _, err := s.store.Grant(r.Context(), id); errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "grant not found")
 		return
@@ -320,12 +375,21 @@ func (s *Server) terms(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, "list terms", err)
 		return
 	}
+	if fields != nil {
+		writeJSON(w, http.StatusOK, projectFields(list, fields))
+		return
+	}
 	writeJSON(w, http.StatusOK, list)
 }
 
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 	limit, cursor, ok := s.pageParams(w, r)
 	if !ok {
+		return
+	}
+	fields, err := parseFields(r.URL.Query().Get("fields"), jsonFieldNames(store.Activity{}))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if cursor != "" {
@@ -339,7 +403,11 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, "list activity", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)})
+	body := map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)}
+	if fields != nil {
+		body["items"] = projectFields(items, fields)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // activityStream streams indexed activity as Server-Sent Events. Each event
@@ -405,6 +473,24 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+// statsTimeseries returns per-day counts of released, disputed and refunded
+// term events for the last ?days= days (default 30, capped at 365), so the
+// frontend can chart protocol activity over time. The series is contiguous and
+// oldest-first, with zeros for days that had no event.
+func (s *Server) statsTimeseries(w http.ResponseWriter, r *http.Request) {
+	days, err := store.ParseTimeseriesDays(r.URL.Query().Get("days"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "days must be an integer between 1 and 365")
+		return
+	}
+	series, err := s.store.StatsTimeseries(r.Context(), days)
+	if err != nil {
+		writeInternal(w, r, "stats timeseries", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"days": days, "series": series})
 }
 
 // indexer reports how far the event indexer has read and whether it ever had

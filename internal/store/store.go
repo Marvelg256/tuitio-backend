@@ -171,6 +171,8 @@ CREATE TABLE IF NOT EXISTS activity (
 );
 ALTER TABLE activity ADD COLUMN IF NOT EXISTS event_xdr TEXT;
 CREATE INDEX IF NOT EXISTS activity_ledger_idx ON activity (ledger DESC);
+-- Daily stats roll up activity by seen_at date.
+CREATE INDEX IF NOT EXISTS activity_seen_at_idx ON activity (seen_at);
 
 -- Covering indexes for the hot list queries: GrantsPage filters on sponsor,
 -- institution and status (singly or combined) and always orders by grant_id

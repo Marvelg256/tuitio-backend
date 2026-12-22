@@ -103,6 +103,7 @@ func main() {
 		Handler: api.New(st).
 			SetActivityBroker(broker).
 			WithReadinessMaxStale(time.Duration(cfg.ReadinessMaxStaleSeconds)*time.Second).
+			WithRateLimit(cfg.RateLimitPerMinute, cfg.RateLimitBurst).
 			RoutesWithCORS(cfg.AllowedOrigins, cfg.CacheMaxAge),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

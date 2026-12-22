@@ -32,16 +32,17 @@ them into a Postgres read model the frontend can query.
 | `GET /` | service descriptor listing every endpoint |
 | `GET /healthz` | liveness — process up and database reachable |
 | `GET /readyz` | readiness — database reachable *and* the indexer has synced recently (`503` with a `reason` otherwise) |
-| `GET /api/institutions?limit=&cursor=` | registered institutions, keyset-paginated on `(registered_at, address)` |
+| `GET /api/institutions?limit=&cursor=&fields=` | registered institutions, keyset-paginated on `(registered_at, address)` |
 | `GET /api/institutions/{address}` | one institution |
 | `GET /api/institutions/{address}/stats` | per-institution grant & term totals (grants_total, terms_released, terms_refunded, total_released, dispute_rate — a share of *attested* terms, since an unattested term has no recorded state to dispute) |
-| `GET /api/grants?sponsor=&institution=&status=&limit=&cursor=` | grants, filterable and keyset-paginated on `grant_id` |
-| `GET /api/grants/due?as_of=&limit=` | settlement queue: each active grant's current term that is attested, past its dispute window, and whose institution is still verified — mirrors the contract's `settleable` view from the read model. `as_of` (unix seconds, default now) lets you preview later; the response echoes it |
+| `GET /api/grants?sponsor=&institution=&status=&limit=&cursor=&fields=` | grants, filterable and keyset-paginated on `grant_id` |
+| `GET /api/grants/due?as_of=&limit=&fields=` | settlement queue: each active grant's current term that is attested, past its dispute window, and whose institution is still verified — mirrors the contract's `settleable` view from the read model. `as_of` (unix seconds, default now) lets you preview later; the response echoes it |
 | `GET /api/grants/{id}` | one grant with escrowed amount |
-| `GET /api/grants/{id}/terms` | every term, defaulting to `pending` like the contract |
-| `GET /api/activity?limit=&cursor=` | raw event audit feed, keyset-paginated on `(ledger, seen_at)` |
+| `GET /api/grants/{id}/terms?fields=` | every term, defaulting to `pending` like the contract |
+| `GET /api/activity?limit=&cursor=&fields=` | raw event audit feed, keyset-paginated on `(ledger, seen_at)` |
 | `GET /api/activity/stream` | Server-Sent Events stream of live activity (text/event-stream) |
 | `GET /api/stats` | protocol counters |
+| `GET /api/stats/timeseries?days=` | daily `released` / `disputed` / `refunded` term counts from the activity feed, oldest first with zeros for quiet days (`days` default 30, max 365) |
 | `GET /api/indexer` | indexing progress, lag, skipped history, last reconciliation |
 | `GET /openapi.json` | OpenAPI 3.1 description of every route above; a drift test keeps it in sync |
 | `GET /metrics` | Prometheus metrics (indexer lag, event/RPC counters, request-duration histogram) |
@@ -62,6 +63,33 @@ the API stays fast as the index grows:
   for institutions; `grant_id DESC` for grants; `ledger DESC, seen_at DESC` for
   activity), and the cursor encodes the last row's sort keys, so pages never
   skip or duplicate rows as the underlying data changes.
+
+### Sparse fieldsets
+
+List endpoints (`/api/institutions`, `/api/grants`, `/api/grants/due`,
+`/api/grants/{id}/terms`, `/api/activity`) accept `fields=` to return only the
+fields a client needs:
+
+```bash
+curl -s 'localhost:8080/api/grants?limit=20&fields=grant_id,institution,status'
+```
+
+The value is a comma-separated list of JSON field names from the item schema.
+An unknown name is rejected with `400`, so a typo never silently produces an
+empty object. Omitting `fields` returns the full item exactly as before.
+
+### Rate limiting
+
+Requests are limited per client with a token bucket. A client is identified by
+an API token when one is sent (`Authorization: Bearer <token>` or
+`X-API-Key: <token>`), and by IP address otherwise (the first
+`X-Forwarded-For` hop when behind a proxy). When the budget is exceeded the
+service returns `429` with a `Retry-After` header (seconds) and
+`{"error":"rate limit exceeded"}`. The `/healthz`, `/readyz` and `/metrics`
+endpoints are exempt.
+
+Defaults are `RATE_LIMIT_PER_MINUTE=300` and `RATE_LIMIT_BURST=60`; set
+`RATE_LIMIT_PER_MINUTE=0` to disable limiting.
 
 ## Verify in 3 minutes
 
@@ -145,7 +173,9 @@ the indexer may go without advancing before `/readyz` reports not-ready,
 default 120), `DB_CONNECT_MAX_WAIT_SECONDS` (how long to retry the initial
 database connection on boot before exiting, so a database that is still waking
 or was just recreated does not crash-loop the service; default 60, 0 to fail
-fast).
+fast), `RATE_LIMIT_PER_MINUTE` and `RATE_LIMIT_BURST` (per-client request
+budget; default 300 per minute with a burst of 60, `0` per minute disables
+limiting).
 
 ## Deployment
 

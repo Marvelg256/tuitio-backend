@@ -23,7 +23,7 @@ func openAPISpec() map[string]any {
 }
 
 func openAPIPaths() map[string]any {
-	return map[string]any{
+	paths := map[string]any{
 		"/": map[string]any{
 			"get": map[string]any{
 				"summary":     "Service descriptor",
@@ -55,7 +55,15 @@ func openAPIPaths() map[string]any {
 			"get": map[string]any{
 				"summary":     "List all registered institutions",
 				"operationId": "listInstitutions",
-				"responses":   map[string]any{"200": responseRef("Institutions")},
+				"parameters": []map[string]any{
+					queryParam("limit", "Page size (default 50, max 200)"),
+					queryParam("cursor", "Opaque cursor from the previous page's next_cursor"),
+					queryParam("fields", "Comma-separated subset of fields to return on each item"),
+				},
+				"responses": map[string]any{
+					"200": responseRef("Institutions"),
+					"400": errorResponse(),
+				},
 			},
 		},
 		"/api/institutions/{address}": map[string]any{
@@ -88,8 +96,14 @@ func openAPIPaths() map[string]any {
 					queryParam("sponsor", "Filter by sponsor Stellar address"),
 					queryParam("institution", "Filter by institution Stellar address"),
 					queryParam("status", "Filter by grant status (e.g. active)"),
+					queryParam("limit", "Page size (default 50, max 200)"),
+					queryParam("cursor", "Opaque cursor from the previous page's next_cursor"),
+					queryParam("fields", "Comma-separated subset of fields to return on each item"),
 				},
-				"responses": map[string]any{"200": responseRef("Grants")},
+				"responses": map[string]any{
+					"200": responseRef("Grants"),
+					"400": errorResponse(),
+				},
 			},
 		},
 		"/api/grants/due": map[string]any{
@@ -99,6 +113,7 @@ func openAPIPaths() map[string]any {
 				"parameters": []map[string]any{
 					queryParam("as_of", "Unix timestamp to evaluate against (default: now)"),
 					queryParam("limit", "Maximum number of entries to return (default 50)"),
+					queryParam("fields", "Comma-separated subset of fields to return on each item"),
 				},
 				"responses": map[string]any{
 					"200": responseRef("DueTerms"),
@@ -122,7 +137,10 @@ func openAPIPaths() map[string]any {
 			"get": map[string]any{
 				"summary":     "List the milestone terms of a grant",
 				"operationId": "listTerms",
-				"parameters":  []map[string]any{pathParam("id", "Numeric grant id")},
+				"parameters": []map[string]any{
+					pathParam("id", "Numeric grant id"),
+					queryParam("fields", "Comma-separated subset of fields to return on each item"),
+				},
 				"responses": map[string]any{
 					"200": responseRef("Terms"),
 					"400": errorResponse(),
@@ -134,8 +152,15 @@ func openAPIPaths() map[string]any {
 			"get": map[string]any{
 				"summary":     "Recent indexed activity",
 				"operationId": "listActivity",
-				"parameters":  []map[string]any{queryParam("limit", "Maximum number of events to return (default 50)")},
-				"responses":   map[string]any{"200": responseRef("ActivityList")},
+				"parameters": []map[string]any{
+					queryParam("limit", "Maximum number of events to return (default 50)"),
+					queryParam("cursor", "Opaque cursor from the previous page's next_cursor"),
+					queryParam("fields", "Comma-separated subset of fields to return on each item"),
+				},
+				"responses": map[string]any{
+					"200": responseRef("ActivityList"),
+					"400": errorResponse(),
+				},
 			},
 		},
 		"/api/activity/stream": map[string]any{
@@ -162,6 +187,19 @@ func openAPIPaths() map[string]any {
 				"responses":   map[string]any{"200": responseRef("Stats")},
 			},
 		},
+		"/api/stats/timeseries": map[string]any{
+			"get": map[string]any{
+				"summary":     "Daily released, disputed and refunded term counts",
+				"operationId": "getStatsTimeseries",
+				"parameters": []map[string]any{
+					queryParam("days", "Number of days to include, oldest first (default 30, max 365)"),
+				},
+				"responses": map[string]any{
+					"200": responseRef("StatsTimeseries"),
+					"400": errorResponse(),
+				},
+			},
+		},
 		"/api/indexer": map[string]any{
 			"get": map[string]any{
 				"summary":     "Indexer progress and skipped-history report",
@@ -186,6 +224,26 @@ func openAPIPaths() map[string]any {
 			},
 		},
 	}
+	// Rate limiting applies to every documented route, so advertise 429 once
+	// on each operation rather than repeating it in every literal above.
+	for _, item := range paths {
+		pathItem, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, op := range pathItem {
+			operation, ok := op.(map[string]any)
+			if !ok {
+				continue
+			}
+			responses, ok := operation["responses"].(map[string]any)
+			if !ok {
+				continue
+			}
+			responses["429"] = errorResponse()
+		}
+	}
+	return paths
 }
 
 func openAPISchemas() map[string]any {
@@ -311,6 +369,22 @@ func openAPISchemas() map[string]any {
 				"terms_released":     integer(),
 				"terms_disputed":     integer(),
 				"terms_refunded":     integer(),
+			},
+		},
+		"TimeseriesPoint": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"date":     map[string]any{"type": "string", "format": "date"},
+				"released": integer(),
+				"disputed": integer(),
+				"refunded": integer(),
+			},
+		},
+		"StatsTimeseries": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"days":   integer(),
+				"series": arrayOf("TimeseriesPoint"),
 			},
 		},
 		"IndexerStatus": map[string]any{

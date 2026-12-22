@@ -43,16 +43,22 @@ func (m *corsMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // RoutesWithCORS wraps the mux with request-id assignment, structured request
-// logging, CORS handling and short-lived ETag caching for the given allowed
-// origins. The request-id middleware is outermost so the id is on the context
-// for everything inside it. maxAge is optional; when omitted the default of
-// defaultCacheMaxAge seconds applies.
+// logging, CORS handling, optional per-client rate limiting (enabled with
+// WithRateLimit), and short-lived ETag caching for the given allowed origins.
+// The request-id middleware is outermost so the id is on the context for
+// everything inside it. maxAge is optional; when omitted the default of
+// defaultCacheMaxAge seconds applies. Rate limiting sits inside CORS so
+// preflights are never throttled and 429 responses still carry CORS headers.
 func (s *Server) RoutesWithCORS(origins []string, maxAge ...int) http.Handler {
 	age := defaultCacheMaxAge
 	if len(maxAge) > 0 {
 		age = maxAge[0]
 	}
-	var handler http.Handler = newCORSMiddleware(origins, newCacheMiddleware(age, s.Routes()))
+	var inner http.Handler = newCacheMiddleware(age, s.Routes())
+	if s.rateLimitPerMinute > 0 {
+		inner = newRateLimitMiddleware(s.rateLimitPerMinute, s.rateLimitBurst, inner)
+	}
+	var handler http.Handler = newCORSMiddleware(origins, inner)
 	handler = s.LoggingMiddleware(handler)
 	handler = s.RequestIDMiddleware(handler)
 	return handler

@@ -24,6 +24,8 @@ type Config struct {
 	DBConnectMaxWaitSeconds  int // how long to retry the initial DB connection on boot
 	DBMaxConns               int32
 	DBMaxConnLifetimeSeconds int
+	RateLimitPerMinute       int // 0 = rate limiting disabled
+	RateLimitBurst           int
 }
 
 // Load reads configuration and fails fast on anything missing or malformed.
@@ -112,6 +114,24 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("DB_MAX_CONN_LIFETIME_SECONDS must be a non-negative integer")
 	}
 	c.DBMaxConnLifetimeSeconds = dbMaxLife
+
+	// Per-client request budget. The default is generous enough for a dashboard
+	// tab polling several endpoints, while still stopping a script from
+	// flooding the free-tier demo instance. 0 disables limiting.
+	ratePerMin, err := strconv.Atoi(getenv("RATE_LIMIT_PER_MINUTE", "300"))
+	if err != nil || ratePerMin < 0 {
+		return c, fmt.Errorf("RATE_LIMIT_PER_MINUTE must be a non-negative integer")
+	}
+	c.RateLimitPerMinute = ratePerMin
+
+	rateBurst, err := strconv.Atoi(getenv("RATE_LIMIT_BURST", "60"))
+	if err != nil || rateBurst < 0 {
+		return c, fmt.Errorf("RATE_LIMIT_BURST must be a non-negative integer")
+	}
+	if ratePerMin > 0 && rateBurst < 1 {
+		return c, fmt.Errorf("RATE_LIMIT_BURST must be a positive integer when rate limiting is enabled")
+	}
+	c.RateLimitBurst = rateBurst
 
 	return c, nil
 }
