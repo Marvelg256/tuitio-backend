@@ -134,20 +134,29 @@ func mustServer(t *testing.T) *httptest.Server {
 // its own capability check — a failure that is invisible to a test which
 // calls the handler without the middleware.
 func TestMetricsMiddlewarePreservesFlusher(t *testing.T) {
-	var sawFlusher, flushed bool
+	// The handler runs in the server goroutine. Report its outcome over a
+	// channel so the test never races with the handler when the HTTP response
+	// headers arrive (which happens at Flush, before the handler returns).
+	type result struct {
+		sawFlusher bool
+		flushed    bool
+	}
+	results := make(chan result, 1)
 
 	handler := MetricsMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f, ok := w.(http.Flusher)
-		sawFlusher = ok
+		res := result{sawFlusher: ok}
 		if !ok {
 			http.Error(w, "streaming unsupported", http.StatusServiceUnavailable)
+			results <- res
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("data: hello\n\n"))
 		f.Flush()
-		flushed = true
+		res.flushed = true
+		results <- res
 	}))
 
 	srv := httptest.NewServer(handler)
@@ -159,10 +168,17 @@ func TestMetricsMiddlewarePreservesFlusher(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if !sawFlusher {
+	var res result
+	select {
+	case res = <-results:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not finish")
+	}
+
+	if !res.sawFlusher {
 		t.Error("handler did not see an http.Flusher through MetricsMiddleware")
 	}
-	if !flushed {
+	if !res.flushed {
 		t.Error("handler never reached its Flush call")
 	}
 	if resp.StatusCode != http.StatusOK {
