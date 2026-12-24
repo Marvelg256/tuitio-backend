@@ -26,7 +26,8 @@ func (m *corsMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if origin != "" && m.allowed[origin] {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Request-Id")
 		w.Header().Set("Access-Control-Max-Age", "86400")
 	}
 	if r.Method == http.MethodOptions {
@@ -50,15 +51,18 @@ func (m *corsMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // defaultCacheMaxAge seconds applies. Rate limiting sits inside CORS so
 // preflights are never throttled and 429 responses still carry CORS headers.
 func (s *Server) RoutesWithCORS(origins []string, maxAge ...int) http.Handler {
+	return NewHandler(s, origins, maxAge...)
+}
+
+// NewHandler assembles the HTTP handler stack used by the API commands.
+// maxAge is optional; when omitted the default of defaultCacheMaxAge applies.
+func NewHandler(s *Server, origins []string, maxAge ...int) http.Handler {
 	age := defaultCacheMaxAge
 	if len(maxAge) > 0 {
 		age = maxAge[0]
 	}
-	var inner http.Handler = newCacheMiddleware(age, s.Routes())
-	if s.rateLimitPerMinute > 0 {
-		inner = newRateLimitMiddleware(s.rateLimitPerMinute, s.rateLimitBurst, inner)
-	}
-	var handler http.Handler = newCORSMiddleware(origins, inner)
+	var handler http.Handler = newCORSMiddleware(origins, newCacheMiddleware(age, s.Routes()))
+	handler = s.SecurityHeadersMiddleware(handler)
 	handler = s.LoggingMiddleware(handler)
 	handler = s.RequestIDMiddleware(handler)
 	return handler

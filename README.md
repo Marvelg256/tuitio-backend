@@ -35,12 +35,17 @@ them into a Postgres read model the frontend can query.
 | `GET /api/institutions?limit=&cursor=&fields=` | registered institutions, keyset-paginated on `(registered_at, address)` |
 | `GET /api/institutions/{address}` | one institution |
 | `GET /api/institutions/{address}/stats` | per-institution grant & term totals (grants_total, terms_released, terms_refunded, total_released, dispute_rate — a share of *attested* terms, since an unattested term has no recorded state to dispute) |
-| `GET /api/grants?sponsor=&institution=&status=&limit=&cursor=&fields=` | grants, filterable and keyset-paginated on `grant_id` |
-| `GET /api/grants/due?as_of=&limit=&fields=` | settlement queue: each active grant's current term that is attested, past its dispute window, and whose institution is still verified — mirrors the contract's `settleable` view from the read model. `as_of` (unix seconds, default now) lets you preview later; the response echoes it |
+| `GET /api/institutions/{address}/grants?status=&limit=&cursor=` | that institution's grants, keyset-paginated on `grant_id`; same envelope as `/api/grants`, and `404` for an unknown address |
+| `GET /api/grants?sponsor=&institution=&status=&limit=&cursor=` | grants, filterable and keyset-paginated on `grant_id` |
+| `GET /api/grants/due?as_of=&limit=` | settlement queue: each active grant's current term that is attested, past its dispute window, and whose institution is still verified — mirrors the contract's `settleable` view from the read model. `as_of` (unix seconds, default now) lets you preview later; the response echoes it |
 | `GET /api/grants/{id}` | one grant with escrowed amount |
 | `GET /api/grants/{id}/terms?fields=` | every term, defaulting to `pending` like the contract |
 | `GET /api/activity?limit=&cursor=&fields=` | raw event audit feed, keyset-paginated on `(ledger, seen_at)` |
 | `GET /api/activity/stream` | Server-Sent Events stream of live activity (text/event-stream) |
+| `GET /api/subscriptions?address=` | list subscriptions, optionally filtered by subscriber address |
+| `POST /api/subscriptions` | subscribe an address to updates on one grant or one institution (`webhook` or `sse`) |
+| `DELETE /api/subscriptions/{id}` | unsubscribe (deletes the subscription and its queued notifications) |
+| `GET /api/subscriptions/stream?address=` | Server-Sent Events stream of queued notifications for a subscriber (text/event-stream) |
 | `GET /api/stats` | protocol counters |
 | `GET /api/stats/timeseries?days=` | daily `released` / `disputed` / `refunded` term counts from the activity feed, oldest first with zeros for quiet days (`days` default 30, max 365) |
 | `GET /api/indexer` | indexing progress, lag, skipped history, last reconciliation |
@@ -64,32 +69,39 @@ the API stays fast as the index grows:
   activity), and the cursor encodes the last row's sort keys, so pages never
   skip or duplicate rows as the underlying data changes.
 
-### Sparse fieldsets
+### Subscriptions and notifications
 
-List endpoints (`/api/institutions`, `/api/grants`, `/api/grants/due`,
-`/api/grants/{id}/terms`, `/api/activity`) accept `fields=` to return only the
-fields a client needs:
+Any address can subscribe to updates on specific grants or institutions. An
+indexed event that matches a subscription queues a notification in the same
+transaction that applies the event, so a replay cannot enqueue duplicates.
 
 ```bash
-curl -s 'localhost:8080/api/grants?limit=20&fields=grant_id,institution,status'
+# Subscribe to a webhook for grant 0
+curl -s -X POST localhost:8080/api/subscriptions \
+  -H 'Content-Type: application/json' \
+  -d '{"address":"GWATCHER","target_type":"grant","target_id":"0","channel":"webhook","webhook_url":"https://example.com/hook"}'
+
+# Subscribe to the SSE stream for institution GSCHOOL
+curl -s -X POST localhost:8080/api/subscriptions \
+  -H 'Content-Type: application/json' \
+  -d '{"address":"GWATCHER","target_type":"institution","target_id":"GSCHOOL","channel":"sse"}'
+
+curl -s 'localhost:8080/api/subscriptions?address=GWATCHER'   # list
+curl -s -X DELETE localhost:8080/api/subscriptions/1          # unsubscribe
+curl -N 'localhost:8080/api/subscriptions/stream?address=GWATCHER'  # SSE delivery
 ```
 
-The value is a comma-separated list of JSON field names from the item schema.
-An unknown name is rejected with `400`, so a typo never silently produces an
-empty object. Omitting `fields` returns the full item exactly as before.
-
-### Rate limiting
-
-Requests are limited per client with a token bucket. A client is identified by
-an API token when one is sent (`Authorization: Bearer <token>` or
-`X-API-Key: <token>`), and by IP address otherwise (the first
-`X-Forwarded-For` hop when behind a proxy). When the budget is exceeded the
-service returns `429` with a `Retry-After` header (seconds) and
-`{"error":"rate limit exceeded"}`. The `/healthz`, `/readyz` and `/metrics`
-endpoints are exempt.
-
-Defaults are `RATE_LIMIT_PER_MINUTE=300` and `RATE_LIMIT_BURST=60`; set
-`RATE_LIMIT_PER_MINUTE=0` to disable limiting.
+- `target_type` is `grant` (with a numeric `target_id`) or `institution` (with
+  the institution's Stellar address). The target must already exist in the
+  read model, or the request returns `404`.
+- `channel` is `webhook` (requires an absolute `http`/`https` `webhook_url`) or
+  `sse` (delivered on the subscriber's stream).
+- Repeating an identical subscription is idempotent: it returns `200` with the
+  existing row instead of creating a duplicate (`201` on first creation).
+- The webhook dispatcher retries failed deliveries up to 3 attempts in total,
+  then marks the notification `failed`. SSE notifications are marked
+  `delivered` once written to the subscriber's stream.
+- `POST` and `DELETE` are allowed in CORS when `ALLOWED_ORIGINS` is set.
 
 ## Verify in 3 minutes
 
@@ -135,6 +147,28 @@ go test ./...
 TUITION_LIVE=1 REGISTRY_CONTRACT=… ESCROW_CONTRACT=… START_LEDGER=… \
   go test ./internal/indexer/ -run TestLiveIngestion   # full pipeline vs testnet
 ```
+
+### Soak and benchmark checks
+
+The nightly [memory soak workflow](.github/workflows/soak.yml) exercises the
+API with four concurrent clients for 30 minutes after a one-minute warmup. It
+samples retained Go heap, process RSS and goroutine count, and fails if their
+growth exceeds 64 MiB, 128 MiB or 50 goroutines respectively. To run a shorter
+local check, set `TUITIO_SOAK=1` and optionally override
+`TUITIO_SOAK_WARMUP` and `TUITIO_SOAK_DURATION` (Go duration strings):
+
+```bash
+TUITIO_SOAK=1 TUITIO_SOAK_WARMUP=10s TUITIO_SOAK_DURATION=2m \
+  go test ./internal/api -run '^TestMemorySoak$' -count=1 -v
+```
+
+Pull requests also run the event decode, cursor encoding and filtered grants
+query benchmarks ten times. `benchstat` compares their latency against
+[`benchmarks/baseline.txt`](benchmarks/baseline.txt); CI fails when a benchmark
+is more than 10% slower with statistical significance (`p < 0.05`). Refresh
+the baseline intentionally by running the same benchmark command as the
+`Run benchmarks` step in [CI](.github/workflows/ci.yml) and reviewing the
+result before replacing the baseline file.
 
 ## Reconciliation
 
