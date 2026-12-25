@@ -295,6 +295,30 @@ func apiPathItems(prefix, opSuffix string, deprecated bool) map[string]any {
 					"503": errorResponse(),
 				}),
 		},
+		prefix + "/grants/{id}/activity": map[string]any{
+			"get": op("listGrantActivity", "Audit events scoped to one grant",
+				[]map[string]any{
+					pathParam("id", "Numeric grant id"),
+					pageLimitParam(),
+					queryParam("cursor", "Opaque cursor returned as next_cursor on the previous page"),
+				},
+				map[string]any{
+					"200": responseRef("ActivityPage"),
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/search": map[string]any{
+			"get": op("searchAddresses", "Address-prefix search over institutions and grant parties",
+				[]map[string]any{
+					queryParam("q", "Address prefix to search for"),
+					queryParam("limit", "Maximum number of results to return (default 50)"),
+				},
+				map[string]any{
+					"200": responseRef("SearchResults"),
+					"400": errorResponse(),
+				}),
+		},
 		prefix + "/activity": map[string]any{
 			"get": op("listActivity", "Recent indexed activity", paginationParams(),
 				map[string]any{"200": responseRef("ActivityPage"), "400": errorResponse()}),
@@ -618,6 +642,13 @@ func openAPISchemas() map[string]any {
 			},
 		},
 		"ActivityList": arrayOf("Activity"),
+		"SearchResults": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"institutions": arrayOf("Institution"),
+				"grants":       arrayOf("Grant"),
+			},
+		},
 		"SubscriptionRequest": map[string]any{
 			"type":     "object",
 			"required": []string{"address", "target_type", "target_id", "channel"},

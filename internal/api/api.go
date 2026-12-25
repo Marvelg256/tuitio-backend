@@ -52,6 +52,9 @@ type apiStore interface {
 	InstitutionReviews(context.Context, string) ([]store.Review, store.InstitutionRating, error)
 	SubmitReview(context.Context, string, string, int, string) (store.Review, error)
 	GrantsPage(context.Context, string, string, string, string, int) ([]store.Grant, string, error)
+	GrantsPageFiltered(context.Context, store.GrantFilter, string, int) ([]store.Grant, string, error)
+	GrantActivityPage(context.Context, int64, string, int) ([]store.Activity, string, error)
+	SearchAddresses(context.Context, string, int) (store.SearchResults, error)
 	DueTerms(context.Context, int64, int) ([]store.DueTerm, error)
 	Grant(context.Context, int64) (store.Grant, error)
 	Terms(context.Context, int64) ([]store.Term, error)
@@ -187,7 +190,9 @@ func (s *Server) apiRoutes() []route {
 		{"GET", "/grants/{id}/terms", s.terms},
 		{"GET", "/grants/{id}/terms/{index}", s.term},
 		{"GET", "/grants/{id}/lifecycle", s.grantLifecycle},
+		{"GET", "/grants/{id}/activity", s.grantActivity},
 		{"POST", "/admin/grants/import", s.importGrants},
+		{"GET", "/search", s.search},
 		{"GET", "/activity", s.activity},
 		{"GET", "/activity/stream", s.activityStream},
 		{"GET", "/subscriptions", s.subscriptions},
@@ -278,12 +283,14 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"GET /api/v1/institutions/{address}/reviews",
 			"POST /api/v1/institutions/{address}/reviews",
 			"POST /api/v1/reviews",
-			"GET /api/v1/grants?sponsor=&institution=&status=&limit=&cursor=",
+			"GET /api/v1/grants?sponsor=&institution=&status=&beneficiary=&token=&limit=&cursor=",
 			"GET /api/v1/grants/due?as_of=&limit=",
 			"GET /api/v1/grants/{id}",
 			"GET /api/v1/grants/{id}/terms",
 			"GET /api/v1/grants/{id}/terms/{index}",
 			"GET /api/v1/grants/{id}/lifecycle",
+			"GET /api/v1/grants/{id}/activity?limit=&cursor=",
+			"GET /api/v1/search?q=&limit=",
 			"GET /api/v1/activity?limit=&cursor=",
 			"GET /api/v1/activity/stream",
 			"GET /api/v1/subscriptions?address=",
@@ -519,7 +526,7 @@ func (s *Server) submitReviewRequest(w http.ResponseWriter, r *http.Request, req
 }
 
 func (s *Server) grants(w http.ResponseWriter, r *http.Request) {
-	if !allowQueryParams(w, r, "sponsor", "institution", "status", "limit", "cursor") {
+	if !allowQueryParams(w, r, "sponsor", "institution", "status", "beneficiary", "token", "limit", "cursor") {
 		return
 	}
 	limit, cursor, ok := s.pageParams(w, r)
@@ -533,12 +540,57 @@ func (s *Server) grants(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	q := r.URL.Query()
-	items, next, err := s.store.GrantsPage(r.Context(), q.Get("sponsor"), q.Get("institution"), q.Get("status"), cursor, limit)
+	filter := store.GrantFilter{
+		Sponsor:     q.Get("sponsor"),
+		Institution: q.Get("institution"),
+		Status:      q.Get("status"),
+		Beneficiary: q.Get("beneficiary"),
+		Token:       q.Get("token"),
+	}
+	items, next, err := s.store.GrantsPageFiltered(r.Context(), filter, cursor, limit)
 	if err != nil {
 		writeInternal(w, r, "list grants", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)})
+}
+
+// search matches an address prefix against institution addresses and against
+// the sponsor, beneficiary and institution addresses of grants, so a UI search
+// box can resolve any known account with one request.
+func (s *Server) search(w http.ResponseWriter, r *http.Request) {
+	q := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("q")))
+	if q == "" {
+		writeError(w, http.StatusBadRequest, "q is required")
+		return
+	}
+	if !isAddressPrefix(q) {
+		writeError(w, http.StatusBadRequest, "q must contain only letters and digits")
+		return
+	}
+	limit, err := store.ParsePageLimit(r.URL.Query().Get("limit"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "limit must be an integer between 1 and 200")
+		return
+	}
+	res, err := s.store.SearchAddresses(r.Context(), q, limit)
+	if err != nil {
+		writeInternal(w, r, "search addresses", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// isAddressPrefix reports whether q is made only of letters and digits, the
+// character set of a Stellar address. This keeps SQL LIKE wildcards out of the
+// prefix and returns a clear 400 for junk input.
+func isAddressPrefix(q string) bool {
+	for _, c := range q {
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // dueTerms serves the settlement queue: the terms releasable as of now (or a
@@ -780,6 +832,38 @@ func (s *Server) term(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+// grantActivity serves the audit events of a single grant, so the grant detail
+// page gets its own history without client-side filtering of /api/activity.
+func (s *Server) grantActivity(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	if _, err := s.store.Grant(r.Context(), id); errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "grant not found")
+		return
+	} else if err != nil {
+		writeInternal(w, r, "get grant for activity", err)
+		return
+	}
+	limit, cursor, ok := s.pageParams(w, r)
+	if !ok {
+		return
+	}
+	if cursor != "" {
+		if _, _, err := store.DecodeActivityCursor(cursor); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid cursor")
+			return
+		}
+	}
+	items, next, err := s.store.GrantActivityPage(r.Context(), id, cursor, limit)
+	if err != nil {
+		writeInternal(w, r, "list grant activity", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)})
 }
 
 func (s *Server) grantLifecycle(w http.ResponseWriter, r *http.Request) {

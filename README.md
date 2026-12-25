@@ -36,10 +36,12 @@ them into a Postgres read model the frontend can query.
 | `GET /api/institutions/{address}` | one institution |
 | `GET /api/institutions/{address}/stats` | per-institution grant & term totals (grants_total, terms_released, terms_refunded, total_released, dispute_rate — a share of *attested* terms, since an unattested term has no recorded state to dispute) |
 | `GET /api/institutions/{address}/grants?status=&limit=&cursor=` | that institution's grants, keyset-paginated on `grant_id`; same envelope as `/api/grants`, and `404` for an unknown address |
-| `GET /api/grants?sponsor=&institution=&status=&limit=&cursor=` | grants, filterable and keyset-paginated on `grant_id` |
+| `GET /api/grants?sponsor=&institution=&status=&beneficiary=&token=&limit=&cursor=` | grants, filterable by sponsor, institution, status, beneficiary or token and keyset-paginated on `grant_id` |
 | `GET /api/grants/due?as_of=&limit=` | settlement queue: each active grant's current term that is attested, past its dispute window, and whose institution is still verified — mirrors the contract's `settleable` view from the read model. `as_of` (unix seconds, default now) lets you preview later; the response echoes it |
 | `GET /api/grants/{id}` | one grant with escrowed amount |
 | `GET /api/grants/{id}/terms` | every term, defaulting to `pending` like the contract |
+| `GET /api/grants/{id}/activity?limit=&cursor=` | audit events scoped to one grant, keyset-paginated on `(ledger, seen_at)` |
+| `GET /api/search?q=&limit=` | address-prefix search over institution addresses and grant sponsor, beneficiary and institution addresses |
 | `GET /api/grants/{id}/lifecycle` | grant and term state transitions, actors, timestamps, and time between transitions |
 | `GET /api/activity?limit=&cursor=` | raw event audit feed, keyset-paginated on `(ledger, seen_at)` |
 | `GET /api/activity/stream` | Server-Sent Events stream of live activity (text/event-stream) |
