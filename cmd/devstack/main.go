@@ -24,6 +24,7 @@ import (
 	"github.com/tetedu/tuitio-backend/internal/notify"
 	"github.com/tetedu/tuitio-backend/internal/rpc"
 	"github.com/tetedu/tuitio-backend/internal/store"
+	"github.com/tetedu/tuitio-backend/internal/webhook"
 )
 
 const (
@@ -74,7 +75,10 @@ func main() {
 	// Backfill from a recent ledger unless told otherwise.
 	startLedger := parseLedger(getenv("START_LEDGER", "0"))
 	ix := indexer.New(rpc.New(rpcURL), st, []string{registry, escrow}, 10*time.Second, startLedger)
+	webhooks := webhook.New(st, webhook.Options{})
+	ix.SetWebhookService(webhooks)
 	go ix.Run(ctx)
+	go webhooks.Run(ctx)
 	go notify.NewDispatcher(st).Run(ctx)
 
 	origins := strings.Split(getenv("ALLOWED_ORIGINS", ""), ",")

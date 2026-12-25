@@ -338,6 +338,34 @@ func apiPathItems(prefix, opSuffix string, deprecated bool) map[string]any {
 			"get": op("getIndexerStatus", "Indexer progress and skipped-history report", nil,
 				map[string]any{"200": responseRef("IndexerStatus")}),
 		},
+		prefix + "/webhooks": map[string]any{
+			"get": op("listWebhooks", "List registered webhook subscriptions (secrets omitted)", nil,
+				map[string]any{"200": responseRef("WebhookSubscriptionList")}),
+			"post": op("createWebhook", "Register a webhook callback URL for grant state changes", nil,
+				map[string]any{
+					"201": responseRef("WebhookSubscription"),
+					"400": errorResponse(),
+				}),
+		},
+		prefix + "/webhooks/{id}": map[string]any{
+			"delete": op("deleteWebhook", "Unregister a webhook subscription",
+				[]map[string]any{pathParam("id", "Numeric subscription id")},
+				map[string]any{
+					"204": map[string]any{"description": "Deleted"},
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/webhooks/{id}/deliveries": map[string]any{
+			"get": op("listWebhookDeliveries", "Webhook delivery log for one subscription",
+				[]map[string]any{
+					pathParam("id", "Numeric subscription id"),
+					queryParam("limit", "Maximum number of deliveries to return (default 50)"),
+				},
+				map[string]any{
+					"200": responseRef("WebhookDeliveryList"),
+					"404": errorResponse(),
+				}),
+		},
 		prefix + "/notification-preferences": map[string]any{
 			"post": op("createNotificationPreferences", "Create notification preferences for a sponsor address",
 				nil,
@@ -603,6 +631,51 @@ func openAPISchemas() map[string]any {
 				"terms_disputed":     integer(),
 				"terms_refunded":     integer(),
 			},
+		},
+		"WebhookCreateRequest": map[string]any{
+			"type":     "object",
+			"required": []string{"url"},
+			"properties": map[string]any{
+				"url":    str(),
+				"events": map[string]any{"type": "array", "items": str()},
+				"secret": str(),
+			},
+		},
+		"WebhookSubscription": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":         integer(),
+				"url":        str(),
+				"secret":     str(),
+				"events":     map[string]any{"type": "array", "items": str()},
+				"active":     map[string]any{"type": "boolean"},
+				"created_at": map[string]any{"type": "string", "format": "date-time"},
+			},
+		},
+		"WebhookSubscriptionList": map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"items": arrayOf("WebhookSubscription")},
+		},
+		"WebhookDelivery": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":               integer(),
+				"subscription_id":  integer(),
+				"event":            str(),
+				"grant_id":         integer(),
+				"payload":          map[string]any{},
+				"status":           str(),
+				"attempts":         integer(),
+				"last_status_code": integer(),
+				"last_error":       str(),
+				"next_attempt_at":  map[string]any{"type": "string", "format": "date-time"},
+				"created_at":       map[string]any{"type": "string", "format": "date-time"},
+				"delivered_at":     nullable("string", "date-time"),
+			},
+		},
+		"WebhookDeliveryList": map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"items": arrayOf("WebhookDelivery")},
 		},
 		"NotificationPreference": map[string]any{
 			"type": "object",

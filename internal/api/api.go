@@ -61,6 +61,10 @@ type apiStore interface {
 	DeleteSubscription(context.Context, int64) (bool, error)
 	PendingSSENotifications(context.Context, string, int64, int) ([]store.Notification, error)
 	MarkNotificationDelivered(context.Context, int64) error
+	CreateWebhookSubscription(ctx context.Context, url, secret string, events []string) (store.WebhookSubscription, error)
+	ListWebhookSubscriptions(context.Context) ([]store.WebhookSubscription, error)
+	DeleteWebhookSubscription(context.Context, int64) (bool, error)
+	WebhookDeliveries(context.Context, int64, int) ([]store.WebhookDelivery, error)
 	NotificationPreferences(context.Context, string) (store.NotificationPreference, error)
 	CreateNotificationPreferences(context.Context, store.NotificationPreference) (store.NotificationPreference, error)
 	UpsertNotificationPreferences(context.Context, store.NotificationPreference) (store.NotificationPreference, error)
@@ -175,6 +179,10 @@ func (s *Server) apiRoutes() []route {
 		{"DELETE", "/subscriptions/{id}", s.unsubscribe},
 		{"GET", "/stats", s.stats},
 		{"GET", "/indexer", s.indexer},
+		{"GET", "/webhooks", s.listWebhooks},
+		{"POST", "/webhooks", s.createWebhook},
+		{"DELETE", "/webhooks/{id}", s.deleteWebhook},
+		{"GET", "/webhooks/{id}/deliveries", s.webhookDeliveries},
 		{"GET", "/notification-preferences/{address}", s.getNotificationPreferences},
 		{"POST", "/notification-preferences", s.createNotificationPreferences},
 		{"PUT", "/notification-preferences/{address}", s.updateNotificationPreferences},
@@ -267,6 +275,10 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"GET /api/v1/subscriptions/stream?address=",
 			"GET /api/v1/stats",
 			"GET /api/v1/indexer",
+			"GET /api/v1/webhooks",
+			"POST /api/v1/webhooks",
+			"DELETE /api/v1/webhooks/{id}",
+			"GET /api/v1/webhooks/{id}/deliveries",
 			"GET /api/v1/notification-preferences/{address}",
 			"POST /api/v1/notification-preferences",
 			"PUT /api/v1/notification-preferences/{address}",

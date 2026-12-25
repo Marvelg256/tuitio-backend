@@ -12,6 +12,7 @@ import (
 	"github.com/tetedu/tuitio-backend/internal/metrics"
 	"github.com/tetedu/tuitio-backend/internal/rpc"
 	"github.com/tetedu/tuitio-backend/internal/store"
+	"github.com/tetedu/tuitio-backend/internal/webhook"
 )
 
 // Indexer polls the Soroban RPC for contract events and folds them into the
@@ -25,6 +26,7 @@ type Indexer struct {
 	poll        time.Duration
 	startLedger uint32
 	broker      *activity.Broker
+	webhooks    *webhook.Service
 	// onGap, if set, is invoked right after a skipped-history gap is detected
 	// and recorded. It is the natural trigger for a reconciliation pass. The
 	// indexer never blocks on it: handlers should return quickly (e.g. fire a
@@ -40,6 +42,12 @@ func New(client *rpc.Client, st *store.Store, contracts []string, poll time.Dura
 // indexer records is also published to subscribers of GET /api/activity/stream.
 func (ix *Indexer) SetBroker(b *activity.Broker) {
 	ix.broker = b
+}
+
+// SetWebhookService attaches the webhook dispatcher. When set, every grant
+// state change applied by the indexer is queued for webhook delivery.
+func (ix *Indexer) SetWebhookService(s *webhook.Service) {
+	ix.webhooks = s
 }
 
 // SetGapHandler registers a callback invoked when the indexer has to skip
@@ -189,6 +197,7 @@ func (ix *Indexer) pollOnce(ctx context.Context) {
 			"ledger", maxLedger, "cursor", cursor, "events", len(events), "applied", len(applied), "latest", int64(latest))
 
 		ix.recordActivity(ctx, events)
+		ix.dispatchWebhooks(ctx, events)
 
 		if len(events) < 100 {
 			return // caught up
@@ -305,6 +314,58 @@ func eventName(ev rpc.Event) string {
 		return ""
 	}
 	return name
+}
+
+// dispatchWebhooks queues webhook events for every grant state change in the
+// batch that was just applied. The store dedupes by event identity, so a
+// replayed batch never queues duplicates.
+func (ix *Indexer) dispatchWebhooks(ctx context.Context, events []rpc.Event) {
+	if ix.webhooks == nil {
+		return
+	}
+	for _, ev := range events {
+		named := eventName(ev)
+		if named == "" {
+			continue
+		}
+		decoded, err := Decode(named, ev.Topic, ev.Value)
+		if err != nil || decoded == nil {
+			continue
+		}
+		types, grantID := webhookTypes(decoded)
+		for _, typ := range types {
+			if err := ix.webhooks.Notify(ctx, webhook.Event{
+				Type: typ, GrantID: grantID, Ledger: int64(ev.Ledger),
+				TxHash: ev.TxHash, Contract: ev.ContractID, Data: decoded,
+			}); err != nil {
+				slog.Default().ErrorContext(ctx, "indexer queue webhook",
+					"event", typ, "ledger", ev.Ledger, "error", err)
+			}
+		}
+	}
+}
+
+// webhookTypes maps a decoded contract event to the grant state change
+// webhook event types it produces, plus the grant id. Grant creation also
+// funds the escrow, so it emits both created and funded.
+func webhookTypes(decoded any) ([]string, int64) {
+	switch d := decoded.(type) {
+	case GrantCreated:
+		return []string{webhook.EventGrantCreated, webhook.EventGrantFunded}, int64(d.GrantID)
+	case TermAttested:
+		return []string{webhook.EventGrantAttested}, int64(d.GrantID)
+	case TermDisputed:
+		return []string{webhook.EventGrantDisputed}, int64(d.GrantID)
+	case TermReleased:
+		return []string{webhook.EventGrantReleased}, int64(d.GrantID)
+	case DisputeResolved:
+		if d.Released {
+			return []string{webhook.EventGrantReleased}, int64(d.GrantID)
+		}
+	case GrantCancelled:
+		return []string{webhook.EventGrantCancelled}, int64(d.GrantID)
+	}
+	return nil, 0
 }
 
 func (ix *Indexer) recordActivity(ctx context.Context, events []rpc.Event) {

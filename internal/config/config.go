@@ -25,6 +25,9 @@ type Config struct {
 	DBConnectMaxWaitSeconds  int // how long to retry the initial DB connection on boot
 	DBMaxConns               int32
 	DBMaxConnLifetimeSeconds int
+	WebhookMaxAttempts       int
+	WebhookBaseBackoffSecs   int
+	WebhookPollSeconds       int
 	AuthEnabled              bool   // require credentials on /api/*
 	AuthJWKSURL              string // RS256 JWKS endpoint; empty disables JWT
 	AuthIssuer               string // optional expected iss claim
@@ -123,6 +126,24 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("DB_MAX_CONN_LIFETIME_SECONDS must be a non-negative integer")
 	}
 	c.DBMaxConnLifetimeSeconds = dbMaxLife
+
+	whAttempts, err := strconv.Atoi(getenv("WEBHOOK_MAX_ATTEMPTS", "5"))
+	if err != nil || whAttempts < 1 {
+		return c, fmt.Errorf("WEBHOOK_MAX_ATTEMPTS must be a positive integer")
+	}
+	c.WebhookMaxAttempts = whAttempts
+
+	whBackoff, err := strconv.Atoi(getenv("WEBHOOK_BASE_BACKOFF_SECONDS", "5"))
+	if err != nil || whBackoff < 1 {
+		return c, fmt.Errorf("WEBHOOK_BASE_BACKOFF_SECONDS must be a positive integer (seconds)")
+	}
+	c.WebhookBaseBackoffSecs = whBackoff
+
+	whPoll, err := strconv.Atoi(getenv("WEBHOOK_POLL_SECONDS", "2"))
+	if err != nil || whPoll < 1 {
+		return c, fmt.Errorf("WEBHOOK_POLL_SECONDS must be a positive integer (seconds)")
+	}
+	c.WebhookPollSeconds = whPoll
 
 	// Authentication is on by default: /api/* requires an API key or JWT out of
 	// the box. AUTH_ENABLED=false is the explicit opt-out for local development

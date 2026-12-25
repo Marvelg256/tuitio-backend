@@ -22,6 +22,7 @@ import (
 	"github.com/tetedu/tuitio-backend/internal/reconcile"
 	"github.com/tetedu/tuitio-backend/internal/rpc"
 	"github.com/tetedu/tuitio-backend/internal/store"
+	"github.com/tetedu/tuitio-backend/internal/webhook"
 )
 
 func main() {
@@ -62,6 +63,14 @@ func main() {
 	// client stall never backs up the indexer.
 	broker := activity.NewBroker(256)
 	ix.SetBroker(broker)
+	// Webhook dispatcher: queues signed deliveries for grant state changes and
+	// retries failures with exponential backoff.
+	webhooks := webhook.New(st, webhook.Options{
+		MaxAttempts: cfg.WebhookMaxAttempts,
+		BaseBackoff: time.Duration(cfg.WebhookBaseBackoffSecs) * time.Second,
+		Poll:        time.Duration(cfg.WebhookPollSeconds) * time.Second,
+	})
+	ix.SetWebhookService(webhooks)
 	// Simulation needs an existing account to name as the transaction source;
 	// it neither signs nor submits, so any funded address works.
 	reconcileSource := os.Getenv("RECONCILE_SOURCE")
@@ -106,6 +115,7 @@ func main() {
 	if cfg.IndexerEnabled {
 		go ix.Run(ctx)
 	}
+	go webhooks.Run(ctx)
 
 	// Deliver queued subscription notifications to webhook subscribers. SSE
 	// notifications are delivered by GET /api/subscriptions/stream.

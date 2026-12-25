@@ -300,6 +300,42 @@ CREATE INDEX IF NOT EXISTS institutions_registered_idx ON institutions (register
 INSERT INTO indexer_state (id, cursor_ledger) VALUES (1, 0)
 ON CONFLICT (id) DO NOTHING;
 
+-- Webhook subscriptions and delivery log. A subscription registers a callback
+-- URL, the events it wants, and the shared secret used to sign payloads. Each
+-- delivery row is one attempt-tracking unit, unique per (subscription, event)
+-- so replaying an indexed batch never queues duplicate webhooks.
+CREATE TABLE IF NOT EXISTS webhook_subscriptions (
+    id          BIGSERIAL PRIMARY KEY,
+    url         TEXT NOT NULL,
+    secret      TEXT NOT NULL,
+    events      TEXT[] NOT NULL,
+    active      BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id               BIGSERIAL PRIMARY KEY,
+    subscription_id  BIGINT NOT NULL REFERENCES webhook_subscriptions(id) ON DELETE CASCADE,
+    event_key        TEXT NOT NULL,
+    event            TEXT NOT NULL,
+    grant_id         BIGINT NOT NULL DEFAULT 0,
+    payload          JSONB NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    attempts         INT NOT NULL DEFAULT 0,
+    last_status_code INT,
+    last_error       TEXT,
+    next_attempt_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    delivered_at     TIMESTAMPTZ,
+    UNIQUE (subscription_id, event_key)
+);
+
+CREATE INDEX IF NOT EXISTS webhook_deliveries_due_idx
+    ON webhook_deliveries (next_attempt_at)
+    WHERE status IN ('pending', 'retrying');
+CREATE INDEX IF NOT EXISTS webhook_deliveries_sub_idx
+    ON webhook_deliveries (subscription_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS subscriptions (
     id          BIGSERIAL PRIMARY KEY,
     address     TEXT NOT NULL,
