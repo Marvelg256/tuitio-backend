@@ -362,6 +362,56 @@ func openAPIPaths() map[string]any {
 				},
 			},
 		},
+		"/api/notification-preferences/{address}": map[string]any{
+			"get": map[string]any{
+				"summary":     "Get a sponsor's notification preferences",
+				"operationId": "getNotificationPreferences",
+				"parameters":  []map[string]any{pathParam("address", "Sponsor Stellar account address")},
+				"responses": map[string]any{
+					"200": responseRef("NotificationPreference"),
+					"400": errorResponse(),
+					"404": errorResponse(),
+				},
+			},
+			"put": map[string]any{
+				"summary":     "Create or replace a sponsor's notification preferences",
+				"operationId": "upsertNotificationPreferences",
+				"parameters":  []map[string]any{pathParam("address", "Sponsor Stellar account address")},
+				"requestBody": map[string]any{
+					"required": false,
+					"content":  map[string]any{"application/json": map[string]any{"schema": map[string]any{"$ref": "#/components/schemas/NotificationPreferenceInput"}}},
+				},
+				"responses": map[string]any{
+					"200": responseRef("NotificationPreference"),
+					"400": errorResponse(),
+				},
+			},
+			"delete": map[string]any{
+				"summary":     "Delete a sponsor's notification preferences",
+				"operationId": "deleteNotificationPreferences",
+				"parameters":  []map[string]any{pathParam("address", "Sponsor Stellar account address")},
+				"responses": map[string]any{
+					"204": map[string]any{"description": "Deleted"},
+					"400": errorResponse(),
+					"404": errorResponse(),
+				},
+			},
+		},
+		"/api/notification-preferences": map[string]any{
+			"post": map[string]any{
+				"summary":     "Create notification preferences for a sponsor",
+				"operationId": "createNotificationPreferences",
+				"requestBody": map[string]any{
+					"required": true,
+					"content":  map[string]any{"application/json": map[string]any{"schema": map[string]any{"$ref": "#/components/schemas/NotificationPreferenceInput"}}},
+				},
+				"responses": map[string]any{
+					"201": responseRef("NotificationPreference"),
+					"400": errorResponse(),
+					"409": errorResponse(),
+				},
+			},
+		},
 		"/openapi.json": map[string]any{
 			"get": map[string]any{
 				"summary":     "This OpenAPI 3.1 document",
@@ -610,6 +660,27 @@ func openAPISchemas() map[string]any {
 				"terms_released":     integer(),
 				"terms_disputed":     integer(),
 				"terms_refunded":     integer(),
+			},
+		},
+		"NotificationPreference": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"sponsor_address": str(),
+				"attestation":     map[string]any{"type": "boolean"},
+				"dispute":         map[string]any{"type": "boolean"},
+				"release":         map[string]any{"type": "boolean"},
+				"expiry":          map[string]any{"type": "boolean"},
+				"updated_at":      map[string]any{"type": "string", "format": "date-time"},
+			},
+		},
+		"NotificationPreferenceInput": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"sponsor_address": str(),
+				"attestation":     map[string]any{"type": "boolean"},
+				"dispute":         map[string]any{"type": "boolean"},
+				"release":         map[string]any{"type": "boolean"},
+				"expiry":          map[string]any{"type": "boolean"},
 			},
 		},
 		"IndexerStatus": map[string]any{

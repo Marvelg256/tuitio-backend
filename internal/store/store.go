@@ -272,6 +272,19 @@ CREATE INDEX IF NOT EXISTS activity_ledger_idx ON activity (ledger DESC);
 CREATE INDEX IF NOT EXISTS activity_grant_id_idx
     ON activity ((payload->>'GrantID'), ledger, event_id);
 
+-- Sponsors configure which grant events they want to be notified about.
+-- One row per sponsor address; absent row means the sponsor has not configured
+-- preferences yet. updated_at records the last write so delivery workers can
+-- see when a preference changed.
+CREATE TABLE IF NOT EXISTS notification_preferences (
+    sponsor_address TEXT PRIMARY KEY,
+    attestation     BOOLEAN NOT NULL DEFAULT TRUE,
+    dispute         BOOLEAN NOT NULL DEFAULT TRUE,
+    release         BOOLEAN NOT NULL DEFAULT TRUE,
+    expiry          BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Covering indexes for the hot list queries: GrantsPage filters on sponsor,
 -- institution and status (singly or combined) and always orders by grant_id
 -- DESC, so each filter column gets an index with grant_id trailing to serve

@@ -61,6 +61,10 @@ type apiStore interface {
 	DeleteSubscription(context.Context, int64) (bool, error)
 	PendingSSENotifications(context.Context, string, int64, int) ([]store.Notification, error)
 	MarkNotificationDelivered(context.Context, int64) error
+	NotificationPreferences(context.Context, string) (store.NotificationPreference, error)
+	CreateNotificationPreferences(context.Context, store.NotificationPreference) (store.NotificationPreference, error)
+	UpsertNotificationPreferences(context.Context, store.NotificationPreference) (store.NotificationPreference, error)
+	DeleteNotificationPreferences(context.Context, string) error
 	APIKeyValid(ctx context.Context, keyHash string) (bool, error)
 }
 
@@ -159,6 +163,10 @@ func (s *Server) routes() []route {
 		{"DELETE", "/api/subscriptions/{id}", s.unsubscribe},
 		{"GET", "/api/stats", s.stats},
 		{"GET", "/api/indexer", s.indexer},
+		{"GET", "/api/notification-preferences/{address}", s.getNotificationPreferences},
+		{"POST", "/api/notification-preferences", s.createNotificationPreferences},
+		{"PUT", "/api/notification-preferences/{address}", s.updateNotificationPreferences},
+		{"DELETE", "/api/notification-preferences/{address}", s.deleteNotificationPreferences},
 		{"GET", "/openapi.json", s.openapi},
 	}
 }
@@ -206,6 +214,10 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"GET /api/subscriptions/stream?address=",
 			"GET /api/stats",
 			"GET /api/indexer",
+			"GET /api/notification-preferences/{address}",
+			"POST /api/notification-preferences",
+			"PUT /api/notification-preferences/{address}",
+			"DELETE /api/notification-preferences/{address}",
 			"GET /metrics",
 			"GET /openapi.json",
 		},

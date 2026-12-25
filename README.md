@@ -49,6 +49,10 @@ them into a Postgres read model the frontend can query.
 | `GET /api/subscriptions/stream?address=` | Server-Sent Events stream of queued notifications for a subscriber (text/event-stream) |
 | `GET /api/stats` | protocol counters |
 | `GET /api/indexer` | indexing progress, lag, skipped history, last reconciliation |
+| `GET /api/notification-preferences/{address}` | one sponsor's notification preferences (`404` until configured) |
+| `POST /api/notification-preferences` | create a sponsor's notification preferences (`409` if they already exist) |
+| `PUT /api/notification-preferences/{address}` | create or replace a sponsor's notification preferences |
+| `DELETE /api/notification-preferences/{address}` | delete a sponsor's notification preferences |
 | `GET /openapi.json` | OpenAPI 3.1 description of every route above; a drift test keeps it in sync |
 | `GET /metrics` | Prometheus metrics (indexer lag, event/RPC counters, request-duration histogram) |
 
@@ -146,6 +150,25 @@ curl -N 'localhost:8080/api/subscriptions/stream?address=GWATCHER'  # SSE delive
   then marks the notification `failed`. SSE notifications are marked
   `delivered` once written to the subscriber's stream.
 - `POST` and `DELETE` are allowed in CORS when `ALLOWED_ORIGINS` is set.
+
+### Notification preferences
+
+Sponsors choose which grant events trigger a notification. Preferences are
+stored one row per sponsor address in `notification_preferences`. The four
+event flags are `attestation`, `dispute`, `release` and `expiry`; each defaults
+to `true` when omitted on create or replace. Request bodies are JSON and reject
+unknown fields.
+
+```bash
+curl -s -X POST localhost:8080/api/notification-preferences \
+  -H 'Content-Type: application/json' \
+  -d '{"sponsor_address":"GSPONSOR","attestation":true,"dispute":false,"release":true,"expiry":false}'
+curl -s localhost:8080/api/notification-preferences/GSPONSOR
+curl -s -X PUT localhost:8080/api/notification-preferences/GSPONSOR \
+  -H 'Content-Type: application/json' \
+  -d '{"attestation":false,"dispute":true}'
+curl -s -X DELETE localhost:8080/api/notification-preferences/GSPONSOR
+```
 
 ## Verify in 3 minutes
 
