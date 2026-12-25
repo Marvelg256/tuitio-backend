@@ -31,8 +31,8 @@ them into a Postgres read model the frontend can query.
 | Endpoint | Description |
 |---|---|
 | `GET /` | service descriptor listing every endpoint |
-| `GET /healthz` | liveness — process up and database reachable |
-| `GET /readyz` | readiness — database reachable *and* the indexer has synced recently (`503` with a `reason` otherwise) |
+| `GET /healthz` | liveness — the process is up and serving HTTP. Checks no dependencies, so a database outage does not trigger a pointless restart; use `/readyz` for that |
+| `GET /readyz` | readiness — database reachable *and* the indexer has polled recently and is near the chain tip (`503` with a `reason` otherwise) |
 | `GET /api/institutions?limit=&cursor=` | registered institutions, keyset-paginated on `(registered_at, address)` |
 | `GET /api/institutions/{address}` | one institution |
 | `GET /api/institutions/{address}/stats` | per-institution grant & term totals (grants_total, terms_released, terms_refunded, total_released, dispute_rate — a share of *attested* terms, since an unattested term has no recorded state to dispute) |
@@ -349,7 +349,9 @@ true; disable on a canary instance sharing the stable database),
 also carry an `ETag` so conditional requests get `304`; `/healthz` and
 `/api/indexer` are always `no-store`), `READINESS_MAX_STALE_SECONDS` (how long
 the indexer may go without advancing before `/readyz` reports not-ready,
-default 120), `DB_CONNECT_MAX_WAIT_SECONDS` (how long to retry the initial
+default 120), `READINESS_MAX_LAG_LEDGERS` (how many ledgers it may trail the
+chain tip before `/readyz` reports not-ready, default 120, 0 to disable),
+`DB_CONNECT_MAX_WAIT_SECONDS` (how long to retry the initial
 database connection on boot before exiting, so a database that is still waking
 or was just recreated does not crash-loop the service; default 60, 0 to fail
 fast), `ADMIN_TOKENS` (comma-separated `name:token` pairs, one per admin, tokens

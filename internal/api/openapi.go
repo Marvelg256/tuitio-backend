@@ -92,17 +92,14 @@ func openAPIPaths() map[string]any {
 		},
 		"/healthz": map[string]any{
 			"get": map[string]any{
-				"summary":     "Liveness probe (process up, database reachable)",
+				"summary":     "Liveness probe (process up; checks no dependencies)",
 				"operationId": "getHealthz",
-				"responses": map[string]any{
-					"200": responseRef("Status"),
-					"503": errorResponse(),
-				},
+				"responses":   map[string]any{"200": responseRef("Status")},
 			},
 		},
 		"/readyz": map[string]any{
 			"get": map[string]any{
-				"summary":     "Readiness probe (database reachable and indexer fresh)",
+				"summary":     "Readiness probe (database reachable, indexer fresh and near the chain tip)",
 				"operationId": "getReadyz",
 				"responses": map[string]any{
 					"200": responseRef("Readiness"),

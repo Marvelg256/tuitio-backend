@@ -69,7 +69,9 @@ func DecodeInstitutionCursor(s string) (int64, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	parts := strings.SplitN(payload, ".", 2)
+	// Neither field can contain the separator (addresses are base32 strkeys),
+	// so any other field count means a corrupted or forged cursor.
+	parts := strings.Split(payload, ".")
 	if len(parts) != 2 {
 		return 0, "", fmt.Errorf("invalid cursor")
 	}

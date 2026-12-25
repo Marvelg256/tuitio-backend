@@ -25,6 +25,12 @@ import (
 // default 10s poll so one slow RPC round-trip cannot flap readiness.
 const defaultReadyMaxStale = 120 * time.Second
 
+// defaultReadyMaxLag is how many ledgers the indexer may trail the chain tip
+// before the readiness probe reports not-ready. At roughly 5s per ledger it is
+// about ten minutes of history: far more than a healthy poll ever trails, but
+// low enough to hold traffic while a backfill is still catching up.
+const defaultReadyMaxLag int64 = 120
+
 // defaultStatsCacheTTL bounds how often GET /api/stats runs its aggregate
 // query. The frontend polls it on the same cadence as every other dashboard
 // endpoint; without a cache each poll re-scans institutions, grants and terms
@@ -36,6 +42,7 @@ type Server struct {
 	broker         *activity.Broker
 	auth           *authConfig
 	readyMaxStale  time.Duration
+	readyMaxLag    int64
 	statsCacheTTL  time.Duration
 	requestTimeout time.Duration
 	grantReader    grantStateReader
@@ -111,6 +118,7 @@ func newServer(st apiStore) *Server {
 	return &Server{
 		store:          st,
 		readyMaxStale:  defaultReadyMaxStale,
+		readyMaxLag:    defaultReadyMaxLag,
 		statsCacheTTL:  defaultStatsCacheTTL,
 		requestTimeout: defaultRequestTimeout,
 	}
@@ -136,6 +144,14 @@ func (s *Server) WithReadinessMaxStale(d time.Duration) *Server {
 	if d > 0 {
 		s.readyMaxStale = d
 	}
+	return s
+}
+
+// WithReadinessMaxLag sets how many ledgers the indexer may trail the chain tip
+// and still report ready at GET /readyz. A non-positive value disables the lag
+// check, leaving staleness as the only freshness signal.
+func (s *Server) WithReadinessMaxLag(ledgers int64) *Server {
+	s.readyMaxLag = ledgers
 	return s
 }
 
@@ -331,15 +347,11 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	if s.store == nil {
-		writeError(w, http.StatusServiceUnavailable, "store not ready")
-		return
-	}
-	if _, err := s.store.Stats(r.Context()); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "database unavailable")
-		return
-	}
+// health is a pure liveness probe: it answers 200 whenever the process can
+// serve HTTP and deliberately checks no dependency. A platform restarts an
+// instance that fails liveness, and a restart cannot fix an unreachable
+// database, so that condition is reported by /readyz instead.
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -349,7 +361,8 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 // and has not synced once. A platform health check pointed at /readyz will
 // then hold traffic off, or mark the instance unhealthy, instead of serving
 // confidently stale data. It reports ready only when the database is reachable
-// and the indexer has advanced within readyMaxStale.
+// and the indexer has polled within readyMaxStale and trails the chain tip by
+// at most readyMaxLag ledgers.
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not ready", "reason": "store not ready"})
@@ -361,7 +374,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := map[string]any{"lag_ledgers": st.LagLedgers, "stale_seconds": st.StaleSeconds}
-	if reason := readinessReason(st, s.readyMaxStale); reason != "" {
+	if reason := readinessReason(st, s.readyMaxStale, s.readyMaxLag); reason != "" {
 		body["status"] = "not ready"
 		body["reason"] = reason
 		writeJSON(w, http.StatusServiceUnavailable, body)
@@ -373,14 +386,19 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 
 // readinessReason reports why the read model is not ready to serve fresh data,
 // or "" when it is. The indexer must have synced at least once (so the data is
-// not an empty just-booted state) and advanced within maxStale (so a wedged or
-// dead indexer loop is caught instead of serving confidently stale data).
-func readinessReason(st store.IndexerStatus, maxStale time.Duration) string {
+// not an empty just-booted state), polled within maxStale (so a wedged or dead
+// indexer loop is caught instead of serving confidently stale data), and be
+// within maxLag ledgers of the chain tip (so an indexer that polls happily but
+// is still working through a backfill is not mistaken for a caught-up one).
+func readinessReason(st store.IndexerStatus, maxStale time.Duration, maxLag int64) string {
 	if st.UpdatedAt == nil {
 		return "indexer has not synced yet"
 	}
 	if st.StaleSeconds != nil && *st.StaleSeconds > int64(maxStale.Seconds()) {
 		return "indexer stale"
+	}
+	if maxLag > 0 && st.LagLedgers > maxLag {
+		return "indexer lagging behind chain tip"
 	}
 	return ""
 }

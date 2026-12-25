@@ -45,8 +45,8 @@ func (m *corsMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // RoutesWithCORS wraps the mux with request-id assignment, structured request
-// logging, CORS handling and short-lived ETag caching for the given allowed
-// origins. The request-id middleware is outermost so the id is on the context
+// logging, CORS handling, gzip compression and short-lived ETag caching for the
+// given allowed origins. The request-id middleware is outermost so the id is on the context
 // for everything inside it. maxAge is optional; when omitted the default of
 // defaultCacheMaxAge seconds applies.
 func (s *Server) RoutesWithCORS(origins []string, maxAge ...int) http.Handler {

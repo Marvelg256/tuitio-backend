@@ -173,6 +173,11 @@ func TestMetricsMiddlewarePreservesFlusher(t *testing.T) {
 		t.Fatalf("get: %v", err)
 	}
 	defer resp.Body.Close()
+	// Flush releases the response headers while the handler is still running, so
+	// Get can return before flushed is set. EOF arrives only after it returns.
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		t.Fatalf("read body: %v", err)
+	}
 
 	// The client can observe the flushed headers before the handler goroutine
 	// returns from Flush; wait for the handler so the flags are not read mid-flight.

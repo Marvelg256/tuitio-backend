@@ -22,6 +22,7 @@ type Config struct {
 	AllowedOrigins           []string
 	CacheMaxAge              int
 	ReadinessMaxStaleSeconds int // how stale the indexer may be and still report ready
+	ReadinessMaxLagLedgers   int // how far the indexer may trail the tip and still report ready; 0 = unchecked
 	DBConnectMaxWaitSeconds  int // how long to retry the initial DB connection on boot
 	DBMaxConns               int32
 	DBMaxConnLifetimeSeconds int
@@ -105,6 +106,14 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("READINESS_MAX_STALE_SECONDS must be a positive integer (seconds)")
 	}
 	c.ReadinessMaxStaleSeconds = readyStale
+
+	// Staleness only proves the indexer is polling; this bounds how far behind
+	// the chain tip it may be, so a backfill in progress is not reported ready.
+	readyLag, err := strconv.Atoi(getenv("READINESS_MAX_LAG_LEDGERS", "120"))
+	if err != nil || readyLag < 0 {
+		return c, fmt.Errorf("READINESS_MAX_LAG_LEDGERS must be a non-negative integer (ledgers)")
+	}
+	c.ReadinessMaxLagLedgers = readyLag
 
 	// How long to keep retrying the initial database connection on boot before
 	// giving up. A host that provisions the database alongside the service can

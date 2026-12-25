@@ -15,6 +15,7 @@ import (
 	"time"
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
+	"github.com/jackc/pgx/v5"
 	"github.com/tetedu/tuitio-backend/internal/activity"
 	"github.com/tetedu/tuitio-backend/internal/chain"
 	"github.com/tetedu/tuitio-backend/internal/log"
@@ -424,19 +425,33 @@ func TestReadinessReason(t *testing.T) {
 		name     string
 		st       store.IndexerStatus
 		maxStale time.Duration
+		maxLag   int64
 		want     string
 	}{
-		{"never synced", store.IndexerStatus{UpdatedAt: nil}, 120 * time.Second, "indexer has not synced yet"},
-		{"fresh", store.IndexerStatus{UpdatedAt: &now, StaleSeconds: secs(5)}, 120 * time.Second, ""},
-		{"at the boundary is still ready", store.IndexerStatus{UpdatedAt: &now, StaleSeconds: secs(120)}, 120 * time.Second, ""},
-		{"past the boundary is stale", store.IndexerStatus{UpdatedAt: &now, StaleSeconds: secs(121)}, 120 * time.Second, "indexer stale"},
+		{"never synced", store.IndexerStatus{UpdatedAt: nil}, 120 * time.Second, 120, "indexer has not synced yet"},
+		{"fresh", store.IndexerStatus{UpdatedAt: &now, StaleSeconds: secs(5)}, 120 * time.Second, 120, ""},
+		{"at the boundary is still ready", store.IndexerStatus{UpdatedAt: &now, StaleSeconds: secs(120)}, 120 * time.Second, 120, ""},
+		{"past the boundary is stale", store.IndexerStatus{UpdatedAt: &now, StaleSeconds: secs(121)}, 120 * time.Second, 120, "indexer stale"},
+		{"lag at the threshold is still ready", store.IndexerStatus{UpdatedAt: &now, StaleSeconds: secs(5), LagLedgers: 120}, 120 * time.Second, 120, ""},
+		{"lag past the threshold", store.IndexerStatus{UpdatedAt: &now, StaleSeconds: secs(5), LagLedgers: 121}, 120 * time.Second, 120, "indexer lagging behind chain tip"},
+		{"zero threshold disables the lag check", store.IndexerStatus{UpdatedAt: &now, StaleSeconds: secs(5), LagLedgers: 1 << 30}, 120 * time.Second, 0, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := readinessReason(c.st, c.maxStale); got != c.want {
+			if got := readinessReason(c.st, c.maxStale, c.maxLag); got != c.want {
 				t.Errorf("readinessReason = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// TestHealthzIsPureLiveness pins that /healthz checks no dependency: with no
+// store at all the process is still alive, even though it is not ready.
+func TestHealthzIsPureLiveness(t *testing.T) {
+	rec := httptest.NewRecorder()
+	New(nil).Routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 }
 
@@ -459,9 +474,9 @@ func TestReadyzNilStore(t *testing.T) {
 	}
 }
 
-// TestReadyzReflectsIndexerProgress checks the probe reports not-ready before
-// the indexer has recorded any progress, then ready once it has advanced
-// recently — the distinction a platform health check needs.
+// TestReadyzReflectsIndexerProgress walks the probe through the states a
+// platform health check has to tell apart: never synced, ready, lagging, stale,
+// and database down.
 func TestReadyzReflectsIndexerProgress(t *testing.T) {
 	srv := newTestServer(t)
 	mux := srv.Routes()
@@ -496,6 +511,49 @@ func TestReadyzReflectsIndexerProgress(t *testing.T) {
 	}
 	if post["status"] != "ready" {
 		t.Errorf("status = %v, want \"ready\"", post["status"])
+	}
+
+	expectNotReady := func(want string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if rec.Code != http.StatusServiceUnavailable || body["reason"] != want {
+			t.Errorf("got %d with reason %v, want 503 with %q", rec.Code, body["reason"], want)
+		}
+	}
+
+	// Still polling, but far behind the tip.
+	ctx := context.Background()
+	if err := srv.store.RecordProgress(ctx, 105, 105+defaultReadyMaxLag+1); err != nil {
+		t.Fatalf("record progress: %v", err)
+	}
+	expectNotReady("indexer lagging behind chain tip")
+
+	// Caught up, but the last successful poll was too long ago.
+	if err := srv.store.RecordProgress(ctx, 105+defaultReadyMaxLag+1, 0); err != nil {
+		t.Fatalf("record progress: %v", err)
+	}
+	conn, err := pgx.Connect(ctx, "postgres://tuitio:tuitio@localhost:9882/tuitio?sslmode=disable")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, `UPDATE indexer_state SET updated_at = now() - interval '10 minutes' WHERE id = 1`); err != nil {
+		t.Fatalf("age updated_at: %v", err)
+	}
+	expectNotReady("indexer stale")
+
+	// Losing the database fails readiness but not liveness.
+	srv.store.Close()
+	expectNotReady("database unavailable")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Errorf("healthz with the database down = %d, want 200", rec.Code)
 	}
 }
 
