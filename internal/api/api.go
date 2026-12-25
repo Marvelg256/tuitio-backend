@@ -46,6 +46,7 @@ type Server struct {
 	statsCacheTTL  time.Duration
 	requestTimeout time.Duration
 	grantReader    grantStateReader
+	reload         func() error
 
 	admins           []adminIdentity
 	triggerReconcile func() bool
@@ -172,6 +173,11 @@ func (s *Server) SetActivityBroker(b *activity.Broker) *Server {
 	return s
 }
 
+func (s *Server) SetReloadFunc(reload func() error) *Server {
+	s.reload = reload
+	return s
+}
+
 // route is one method+pattern+handler binding. Keeping the full list in one
 // place lets routesMux register them and the OpenAPI drift test enumerate the
 // exact set that must appear in the spec.
@@ -190,6 +196,18 @@ func (s *Server) rootRoutes() []route {
 		{"GET", "/readyz", s.ready},
 		{"GET", "/openapi.json", s.openapi},
 	}
+}
+
+func (s *Server) reloadConfig(w http.ResponseWriter, r *http.Request) {
+	if s.reload == nil {
+		writeError(w, http.StatusServiceUnavailable, "config reload is disabled")
+		return
+	}
+	if err := s.reload(); err != nil {
+		writeInternal(w, r, "reload config", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "reloaded"})
 }
 
 // apiRoutes maps each endpoint suffix to its handler. Consistent with the
@@ -339,6 +357,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"GET /api/v2/* (same routes, next breaking-change line)",
 			"POST /api/admin/reconcile",
 			"GET /api/admin/audit?limit=&cursor=",
+			"POST /api/admin/reload",
 			"GET /metrics",
 			"GET /openapi.json",
 		},

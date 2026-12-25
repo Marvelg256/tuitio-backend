@@ -47,7 +47,7 @@ type WebhookDelivery struct {
 // filter. It returns the stored subscription including the secret once.
 func (s *Store) CreateWebhookSubscription(ctx context.Context, url, secret string, events []string) (WebhookSubscription, error) {
 	var out WebhookSubscription
-	err := s.pool.QueryRow(ctx, `
+	err := s.currentPool().QueryRow(ctx, `
 		INSERT INTO webhook_subscriptions (url, secret, events)
 		VALUES ($1, $2, $3)
 		RETURNING id, url, secret, events, active, created_at`,
@@ -59,7 +59,7 @@ func (s *Store) CreateWebhookSubscription(ctx context.Context, url, secret strin
 // ListWebhookSubscriptions returns all registered subscriptions, newest first,
 // without their secrets.
 func (s *Store) ListWebhookSubscriptions(ctx context.Context) ([]WebhookSubscription, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.currentPool().Query(ctx, `
 		SELECT id, url, events, active, created_at
 		FROM webhook_subscriptions
 		ORDER BY id DESC`)
@@ -81,7 +81,7 @@ func (s *Store) ListWebhookSubscriptions(ctx context.Context) ([]WebhookSubscrip
 // DeleteWebhookSubscription removes a subscription and cascades its delivery
 // log. It reports whether a row was deleted so the handler can 404.
 func (s *Store) DeleteWebhookSubscription(ctx context.Context, id int64) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM webhook_subscriptions WHERE id = $1`, id)
+	tag, err := s.currentPool().Exec(ctx, `DELETE FROM webhook_subscriptions WHERE id = $1`, id)
 	if err != nil {
 		return false, err
 	}
@@ -92,7 +92,7 @@ func (s *Store) DeleteWebhookSubscription(ctx context.Context, id int64) (bool, 
 // pgx.ErrNoRows when the id is unknown.
 func (s *Store) WebhookSubscription(ctx context.Context, id int64) (WebhookSubscription, error) {
 	var w WebhookSubscription
-	err := s.pool.QueryRow(ctx, `
+	err := s.currentPool().QueryRow(ctx, `
 		SELECT id, url, events, active, created_at
 		FROM webhook_subscriptions WHERE id = $1`, id,
 	).Scan(&w.ID, &w.URL, &w.Events, &w.Active, &w.CreatedAt)
@@ -104,7 +104,7 @@ func (s *Store) WebhookSubscription(ctx context.Context, id int64) (WebhookSubsc
 // idempotent, so replaying an indexed batch never duplicates a webhook. The
 // number of newly queued rows is returned.
 func (s *Store) EnqueueWebhookDeliveries(ctx context.Context, eventKey, event string, grantID int64, payload []byte) (int, error) {
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := s.currentPool().Exec(ctx, `
 		INSERT INTO webhook_deliveries (subscription_id, event_key, event, grant_id, payload)
 		SELECT id, $1, $2, $3, $4::jsonb
 		FROM webhook_subscriptions
@@ -123,7 +123,7 @@ func (s *Store) DueWebhookDeliveries(ctx context.Context, limit int) ([]WebhookD
 	if limit < 1 || limit > 200 {
 		limit = 50
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.currentPool().Query(ctx, `
 		SELECT d.id, d.subscription_id, d.event_key, d.event, d.grant_id, d.payload,
 		       d.status, d.attempts, d.last_status_code, d.last_error,
 		       d.next_attempt_at, d.created_at, d.delivered_at, s.url, s.secret
@@ -154,7 +154,7 @@ func (s *Store) DueWebhookDeliveries(ctx context.Context, limit int) ([]WebhookD
 // "delivered", "retrying" or "failed"; nextAttemptAt is only applied when
 // non-nil. Every call increments attempts.
 func (s *Store) RecordWebhookAttempt(ctx context.Context, id int64, status string, statusCode *int, errMsg *string, nextAttemptAt *time.Time) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := s.currentPool().Exec(ctx, `
 		UPDATE webhook_deliveries
 		SET status = $2,
 		    attempts = attempts + 1,
@@ -174,13 +174,13 @@ func (s *Store) WebhookDeliveries(ctx context.Context, subscriptionID int64, lim
 		limit = 50
 	}
 	var exists int64
-	if err := s.pool.QueryRow(ctx, `SELECT id FROM webhook_subscriptions WHERE id = $1`, subscriptionID).Scan(&exists); err != nil {
+	if err := s.currentPool().QueryRow(ctx, `SELECT id FROM webhook_subscriptions WHERE id = $1`, subscriptionID).Scan(&exists); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, pgx.ErrNoRows
 		}
 		return nil, fmt.Errorf("check subscription: %w", err)
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.currentPool().Query(ctx, `
 		SELECT id, subscription_id, event_key, event, grant_id, payload,
 		       status, attempts, last_status_code, last_error,
 		       next_attempt_at, created_at, delivered_at

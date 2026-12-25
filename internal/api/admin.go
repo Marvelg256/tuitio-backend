@@ -58,6 +58,7 @@ func (s *Server) adminRoutes() []route {
 	return []route{
 		{"POST", "/api/admin/reconcile", s.adminReconcile},
 		{"GET", "/api/admin/audit", s.adminAudit},
+		{"POST", "/api/admin/reload", s.reloadConfig},
 	}
 }
 

@@ -37,7 +37,7 @@ func scanNotificationPreference(row pgx.Row) (NotificationPreference, error) {
 // NotificationPreferences returns a sponsor's preferences. It reports
 // ErrNotFound when the sponsor has no row.
 func (s *Store) NotificationPreferences(ctx context.Context, address string) (NotificationPreference, error) {
-	p, err := scanNotificationPreference(s.pool.QueryRow(ctx,
+	p, err := scanNotificationPreference(s.currentPool().QueryRow(ctx,
 		`SELECT `+notificationPreferenceColumns+` FROM notification_preferences WHERE sponsor_address = $1`, address))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NotificationPreference{}, ErrNotFound
@@ -49,7 +49,7 @@ func (s *Store) NotificationPreferences(ctx context.Context, address string) (No
 // ErrAlreadyExists when a row for the sponsor already exists, so a duplicate
 // create is a conflict rather than a silent overwrite.
 func (s *Store) CreateNotificationPreferences(ctx context.Context, p NotificationPreference) (NotificationPreference, error) {
-	row := s.pool.QueryRow(ctx, `
+	row := s.currentPool().QueryRow(ctx, `
 		INSERT INTO notification_preferences (sponsor_address, attestation, dispute, release, expiry)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (sponsor_address) DO NOTHING
@@ -65,7 +65,7 @@ func (s *Store) CreateNotificationPreferences(ctx context.Context, p Notificatio
 // UpsertNotificationPreferences creates or replaces a sponsor's preferences and
 // returns the stored row with its refreshed updated_at.
 func (s *Store) UpsertNotificationPreferences(ctx context.Context, p NotificationPreference) (NotificationPreference, error) {
-	row := s.pool.QueryRow(ctx, `
+	row := s.currentPool().QueryRow(ctx, `
 		INSERT INTO notification_preferences (sponsor_address, attestation, dispute, release, expiry)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (sponsor_address) DO UPDATE SET
@@ -82,7 +82,7 @@ func (s *Store) UpsertNotificationPreferences(ctx context.Context, p Notificatio
 // DeleteNotificationPreferences removes a sponsor's preferences. It reports
 // ErrNotFound when there was no row to delete.
 func (s *Store) DeleteNotificationPreferences(ctx context.Context, address string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM notification_preferences WHERE sponsor_address = $1`, address)
+	tag, err := s.currentPool().Exec(ctx, `DELETE FROM notification_preferences WHERE sponsor_address = $1`, address)
 	if err != nil {
 		return err
 	}

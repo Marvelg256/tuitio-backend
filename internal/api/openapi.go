@@ -137,6 +137,19 @@ func openAPIPaths() map[string]any {
 				},
 			},
 		},
+		"/api/admin/reload": map[string]any{
+			"post": map[string]any{
+				"summary":     "Reload runtime configuration without restarting (admin, audited)",
+				"operationId": "adminReload",
+				"security":    adminSecurity(),
+				"responses": map[string]any{
+					"200": responseRef("Status"),
+					"401": errorResponse(),
+					"500": errorResponse(),
+					"503": errorResponse(),
+				},
+			},
+		},
 		"/openapi.json": map[string]any{
 			"get": map[string]any{
 				"summary":     "This OpenAPI 3.1 document",
@@ -150,6 +163,16 @@ func openAPIPaths() map[string]any {
 							},
 						},
 					},
+				},
+			},
+		},
+		"/admin/reload": map[string]any{
+			"post": map[string]any{
+				"summary":     "Reload runtime configuration",
+				"operationId": "reloadConfig",
+				"responses": map[string]any{
+					"200": responseRef("Status"),
+					"503": errorResponse(),
 				},
 			},
 		},

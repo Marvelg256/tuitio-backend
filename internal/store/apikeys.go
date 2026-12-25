@@ -29,7 +29,7 @@ func (s *Store) AddAPIKey(ctx context.Context, name, rawKey string) error {
 	if name == "" {
 		return errors.New("api key name must not be empty")
 	}
-	_, err := s.pool.Exec(ctx, `
+	_, err := s.currentPool().Exec(ctx, `
 		INSERT INTO api_keys (key_hash, name)
 		VALUES ($1, $2)
 		ON CONFLICT (key_hash) DO UPDATE
@@ -46,7 +46,7 @@ func (s *Store) AddAPIKey(ctx context.Context, name, rawKey string) error {
 // the audit trail of when it was issued stays intact. Revoking an unknown key
 // is a no-op.
 func (s *Store) RevokeAPIKey(ctx context.Context, rawKey string) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := s.currentPool().Exec(ctx, `
 		UPDATE api_keys SET revoked_at = now()
 		WHERE key_hash = $1 AND revoked_at IS NULL`,
 		HashAPIKey(strings.TrimSpace(rawKey)))
@@ -60,7 +60,7 @@ func (s *Store) RevokeAPIKey(ctx context.Context, rawKey string) error {
 // been revoked. It is the lookup the API's X-API-Key authentication uses.
 func (s *Store) APIKeyValid(ctx context.Context, keyHash string) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `
+	err := s.currentPool().QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL
 		)`, keyHash).Scan(&ok)
