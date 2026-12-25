@@ -46,6 +46,10 @@ type Server struct {
 	statsCacheTTL  time.Duration
 	requestTimeout time.Duration
 	grantReader    grantStateReader
+	reload         func() error
+
+	rateLimitPerMinute int
+	rateLimitBurst     int
 
 	admins           []adminIdentity
 	triggerReconcile func() bool
@@ -63,6 +67,7 @@ type apiStore interface {
 	SubmitReview(context.Context, string, string, int, string) (store.Review, error)
 	GrantsPage(context.Context, string, string, string, string, int) ([]store.Grant, string, error)
 	GrantsPageFiltered(context.Context, store.GrantFilter, string, int) ([]store.Grant, string, error)
+	StatsTimeseries(context.Context, int) ([]store.TimeseriesPoint, error)
 	RecordAdminAudit(context.Context, store.AdminAudit) error
 	AdminAuditPage(context.Context, string, int) ([]store.AdminAudit, string, error)
 	GrantActivityPage(context.Context, int64, string, int) ([]store.Activity, string, error)
@@ -190,6 +195,11 @@ func (s *Server) WithRateLimit(perMinute, burst int) *Server {
 	return s
 }
 
+func (s *Server) SetReloadFunc(reload func() error) *Server {
+	s.reload = reload
+	return s
+}
+
 // route is one method+pattern+handler binding. Keeping the full list in one
 // place lets routesMux register them and the OpenAPI drift test enumerate the
 // exact set that must appear in the spec.
@@ -208,6 +218,18 @@ func (s *Server) rootRoutes() []route {
 		{"GET", "/readyz", s.ready},
 		{"GET", "/openapi.json", s.openapi},
 	}
+}
+
+func (s *Server) reloadConfig(w http.ResponseWriter, r *http.Request) {
+	if s.reload == nil {
+		writeError(w, http.StatusServiceUnavailable, "config reload is disabled")
+		return
+	}
+	if err := s.reload(); err != nil {
+		writeInternal(w, r, "reload config", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "reloaded"})
 }
 
 // apiRoutes maps each endpoint suffix to its handler. Consistent with the
@@ -239,6 +261,7 @@ func (s *Server) apiRoutes() []route {
 		{"GET", "/subscriptions/stream", s.subscriptionStream},
 		{"DELETE", "/subscriptions/{id}", s.unsubscribe},
 		{"GET", "/stats", s.stats},
+		{"GET", "/stats/timeseries", s.statsTimeseries},
 		{"GET", "/indexer", s.indexer},
 		{"GET", "/webhooks", s.listWebhooks},
 		{"POST", "/webhooks", s.createWebhook},
@@ -344,6 +367,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"DELETE /api/v1/subscriptions/{id}",
 			"GET /api/v1/subscriptions/stream?address=",
 			"GET /api/v1/stats",
+			"GET /api/v1/stats/timeseries?days=",
 			"GET /api/v1/indexer",
 			"POST /api/v1/admin/grants/import",
 			"GET /api/v1/webhooks",
@@ -357,6 +381,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"GET /api/v2/* (same routes, next breaking-change line)",
 			"POST /api/admin/reconcile",
 			"GET /api/admin/audit?limit=&cursor=",
+			"POST /api/admin/reload",
 			"GET /metrics",
 			"GET /openapi.json",
 		},
@@ -422,7 +447,7 @@ func readinessReason(st store.IndexerStatus, maxStale time.Duration, maxLag int6
 }
 
 func (s *Server) institutions(w http.ResponseWriter, r *http.Request) {
-	if !allowQueryParams(w, r, "limit", "cursor") {
+	if !allowQueryParams(w, r, "limit", "cursor", "fields") {
 		return
 	}
 	limit, cursor, ok := s.pageParams(w, r)
@@ -585,7 +610,7 @@ func (s *Server) submitReviewRequest(w http.ResponseWriter, r *http.Request, req
 }
 
 func (s *Server) grants(w http.ResponseWriter, r *http.Request) {
-	if !allowQueryParams(w, r, "sponsor", "institution", "status", "beneficiary", "token", "limit", "cursor") {
+	if !allowQueryParams(w, r, "sponsor", "institution", "status", "beneficiary", "token", "limit", "cursor", "fields") {
 		return
 	}
 	limit, cursor, ok := s.pageParams(w, r)
@@ -604,7 +629,6 @@ func (s *Server) grants(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	q := r.URL.Query()
 	filter := store.GrantFilter{
 		Sponsor:     q.Get("sponsor"),
 		Institution: q.Get("institution"),
@@ -668,7 +692,7 @@ func isAddressPrefix(q string) bool {
 // knows the time basis of the list. This reads the indexed model only; the
 // authoritative check still happens on-chain when sweep runs.
 func (s *Server) dueTerms(w http.ResponseWriter, r *http.Request) {
-	if !allowQueryParams(w, r, "as_of", "limit") {
+	if !allowQueryParams(w, r, "as_of", "limit", "fields") {
 		return
 	}
 	now := time.Now().Unix()
@@ -723,7 +747,7 @@ func (s *Server) grant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) terms(w http.ResponseWriter, r *http.Request) {
-	if !allowQueryParams(w, r) {
+	if !allowQueryParams(w, r, "fields") {
 		return
 	}
 	id, ok := parseID(w, r.PathValue("id"))
@@ -979,7 +1003,7 @@ func (s *Server) grantLifecycle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
-	if !allowQueryParams(w, r, "limit", "cursor") {
+	if !allowQueryParams(w, r, "limit", "cursor", "fields") {
 		return
 	}
 	limit, cursor, ok := s.pageParams(w, r)
@@ -1006,7 +1030,11 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		logActivityCorrelation(r.Context(), "activity event served",
 			item.Ledger, item.TxHash, item.Contract, item.Event)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)})
+	body := map[string]any{"items": items, "next_cursor": next, "next_url": nextPageURL(r, next)}
+	if fields != nil {
+		body["items"] = projectFields(items, fields)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // activityStream streams indexed activity as Server-Sent Events. Each event

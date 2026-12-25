@@ -113,6 +113,10 @@ var (
 		Name: "tuitio_db_pool_max_connections",
 		Help: "Maximum number of database connections available in the pool.",
 	})
+	tlsPinMismatches = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "tuitio_stellar_rpc_tls_pin_mismatches_total",
+		Help: "Total number of Stellar RPC TLS certificate pin mismatches.",
+	})
 )
 
 func init() {
@@ -136,6 +140,7 @@ func init() {
 		retentionGapsTotal,
 		dbPoolAcquired,
 		dbPoolMax,
+		tlsPinMismatches,
 		// Go runtime and process collectors: goroutine count, GC pause/heap
 		// stats, and process CPU/memory/fd usage. Without these a goroutine
 		// leak or GC pressure building up in production is invisible until it
@@ -144,6 +149,12 @@ func init() {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
+}
+
+// RecordTLSPinMismatch increments the alertable Stellar RPC pin mismatch
+// counter used by Prometheus alerting rules.
+func RecordTLSPinMismatch() {
+	tlsPinMismatches.Inc()
 }
 
 // RecordDatabasePoolStats records the number of acquired and maximum pool

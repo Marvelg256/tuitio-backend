@@ -26,6 +26,9 @@ type Config struct {
 	DBConnectMaxWaitSeconds  int // how long to retry the initial DB connection on boot
 	DBMaxConns               int32
 	DBMaxConnLifetimeSeconds int
+	RPCTLSPins               string
+	RPCCredentials           []string
+	APISigningKeys           []string
 	AdminTokens              map[string]string // identity name -> bearer token; empty = admin API disabled
 	WebhookMaxAttempts       int
 	WebhookBaseBackoffSecs   int
@@ -46,7 +49,10 @@ func Load() (Config, error) {
 		IndexerEnabled:   true,
 		Port:             getenv("PORT", "8080"),
 		Host:             getenv("HOST", "0.0.0.0"),
+		RPCTLSPins:       os.Getenv("STELLAR_RPC_TLS_PINS"),
 	}
+	c.RPCCredentials = credentialList(os.Getenv("RPC_CREDENTIALS"))
+	c.APISigningKeys = credentialList(os.Getenv("API_SIGNING_KEYS"))
 	if c.DatabaseURL == "" {
 		return c, fmt.Errorf("DATABASE_URL is required")
 	}
@@ -226,4 +232,14 @@ func getenv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func credentialList(raw string) []string {
+	var values []string
+	for _, value := range strings.Split(raw, ",") {
+		if value = strings.TrimSpace(value); value != "" {
+			values = append(values, value)
+		}
+	}
+	return values
 }

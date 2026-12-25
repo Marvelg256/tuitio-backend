@@ -80,7 +80,7 @@ func auditText(s string) string {
 // RecordAdminAudit appends one entry to the audit trail. ID and At are assigned
 // by the database. There is deliberately no update or delete counterpart.
 func (s *Store) RecordAdminAudit(ctx context.Context, e AdminAudit) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := s.currentPool().Exec(ctx, `
 		INSERT INTO admin_audit (actor, action, method, path, ip, forwarded_for, request_id, body_sha256, status)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		auditText(e.Actor), auditText(e.Action), auditText(e.Method), auditText(e.Path), auditText(e.IP),
@@ -120,7 +120,7 @@ func (s *Store) AdminAuditPage(ctx context.Context, cursor string, limit int) ([
 	query += ` ORDER BY id DESC LIMIT $` + strconv.Itoa(len(args)+1)
 	args = append(args, limit+1)
 
-	rows, err := s.pool.Query(ctx, query, args...)
+	rows, err := s.currentPool().Query(ctx, query, args...)
 	if err != nil {
 		return nil, "", err
 	}

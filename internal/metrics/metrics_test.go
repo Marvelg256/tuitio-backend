@@ -147,7 +147,8 @@ func mustServer(t *testing.T) *httptest.Server {
 // its own capability check — a failure that is invisible to a test which
 // calls the handler without the middleware.
 func TestMetricsMiddlewarePreservesFlusher(t *testing.T) {
-	var sawFlusher, flushed bool
+	type result struct{ sawFlusher, flushed bool }
+	results := make(chan result, 1)
 	done := make(chan struct{})
 
 	handler := MetricsMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

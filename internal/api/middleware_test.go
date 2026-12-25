@@ -11,6 +11,19 @@ import (
 	"github.com/tetedu/tuitio-backend/internal/log"
 )
 
+func TestCSPHeaderOnEveryResponse(t *testing.T) {
+	srv := &Server{store: nil}
+	handler := srv.RoutesWithCORS(nil)
+	for _, path := range []string{"/", "/healthz", "/openapi.json", "/metrics", "/does-not-exist"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Content-Security-Policy"); got == "" {
+			t.Errorf("GET %s missing Content-Security-Policy", path)
+		}
+	}
+}
+
 // TestRequestIDHeaderSet asserts the middleware assigns a fresh X-Request-Id when
 // the client does not supply one.
 func TestRequestIDHeaderSet(t *testing.T) {

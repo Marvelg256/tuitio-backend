@@ -137,6 +137,19 @@ func openAPIPaths() map[string]any {
 				},
 			},
 		},
+		"/api/admin/reload": map[string]any{
+			"post": map[string]any{
+				"summary":     "Reload runtime configuration without restarting (admin, audited)",
+				"operationId": "adminReload",
+				"security":    adminSecurity(),
+				"responses": map[string]any{
+					"200": responseRef("Status"),
+					"401": errorResponse(),
+					"500": errorResponse(),
+					"503": errorResponse(),
+				},
+			},
+		},
 		"/openapi.json": map[string]any{
 			"get": map[string]any{
 				"summary":     "This OpenAPI 3.1 document",
@@ -150,6 +163,16 @@ func openAPIPaths() map[string]any {
 							},
 						},
 					},
+				},
+			},
+		},
+		"/admin/reload": map[string]any{
+			"post": map[string]any{
+				"summary":     "Reload runtime configuration",
+				"operationId": "reloadConfig",
+				"responses": map[string]any{
+					"200": responseRef("Status"),
+					"503": errorResponse(),
 				},
 			},
 		},
@@ -193,7 +216,7 @@ func apiPathItems(prefix, opSuffix string, deprecated bool) map[string]any {
 			},
 		},
 	}
-	return map[string]any{
+	paths := map[string]any{
 		prefix + "/institutions": map[string]any{
 			"get": op("listInstitutions", "List all registered institutions", paginationParams(),
 				map[string]any{"200": responseRef("InstitutionPage"), "400": errorResponse()}),
@@ -395,6 +418,16 @@ func apiPathItems(prefix, opSuffix string, deprecated bool) map[string]any {
 		prefix + "/stats": map[string]any{
 			"get": op("getStats", "Aggregate counts across the read model", nil,
 				map[string]any{"200": responseRef("Stats")}),
+		},
+		prefix + "/stats/timeseries": map[string]any{
+			"get": op("getStatsTimeseries", "Per-day released/disputed/refunded term counts over a window",
+				[]map[string]any{integerQueryParam("days", "Number of days to include (1-365, default 30)", map[string]any{
+					"type": "integer", "default": 30, "minimum": 1, "maximum": 365,
+				})},
+				map[string]any{
+					"200": responseRef("StatsTimeseries"),
+					"400": errorResponse(),
+				}),
 		},
 		prefix + "/indexer": map[string]any{
 			"get": op("getIndexerStatus", "Indexer progress and skipped-history report", nil,
@@ -757,6 +790,25 @@ func openAPISchemas() map[string]any {
 				"terms_released":     integer(),
 				"terms_disputed":     integer(),
 				"terms_refunded":     integer(),
+			},
+		},
+		"StatsTimeseries": map[string]any{
+			"type":     "object",
+			"required": []string{"days", "series"},
+			"properties": map[string]any{
+				"days": integer(),
+				"series": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"date":     str(),
+							"released": integer(),
+							"disputed": integer(),
+							"refunded": integer(),
+						},
+					},
+				},
 			},
 		},
 		"AdminAudit": map[string]any{
