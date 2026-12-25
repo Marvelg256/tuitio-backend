@@ -36,9 +36,25 @@ func openAPISpec() map[string]any {
 	return map[string]any{
 		"openapi": "3.1.0",
 		"info": map[string]any{
-			"title":       "Tuitio Backend API",
-			"version":     "1.0.0",
-			"description": "Indexer and REST API for Tuitio, a milestone-gated tuition escrow on Stellar (testnet).",
+			"title":   "Tuitio Backend API",
+			"version": "1.0.0",
+			"description": "Indexer and REST API for Tuitio, a milestone-gated tuition escrow on Stellar (testnet). " +
+				"API versions are selected by URL prefix: /api/v1 (current) and /api/v2 (next breaking-change line). " +
+				"The unversioned /api/* prefix is a deprecated alias of /api/v1. " +
+				"Deprecation policy: breaking changes ship only under a new version prefix, and a deprecated " +
+				"version stays available, unchanged, for a minimum 90-day overlap before removal.",
+		},
+		"x-deprecation-policy": map[string]any{
+			"minimum_overlap_days": 90,
+			"summary":              "Breaking changes ship under a new URL prefix (/api/vN). The previous version continues to work unchanged for at least 90 days after the replacement version is published, then is removed.",
+			"deprecated_versions": []map[string]any{
+				{
+					"prefix":      "/api",
+					"replaced_by": "/api/v1",
+					"note":        "Unversioned /api/* routes are an alias of /api/v1 and are deprecated.",
+				},
+			},
+			"signaling": "Responses on deprecated routes carry a Deprecation header and a Link header with rel=\"successor-version\" pointing at the replacement URL.",
 		},
 		"servers": []map[string]any{
 			{"url": "/", "description": "This service"},
@@ -65,7 +81,7 @@ func openAPISpec() map[string]any {
 }
 
 func openAPIPaths() map[string]any {
-	return map[string]any{
+	paths := map[string]any{
 		"/": map[string]any{
 			"get": map[string]any{
 				"summary":     "Service descriptor",
@@ -93,325 +109,6 @@ func openAPIPaths() map[string]any {
 				},
 			},
 		},
-		"/api/institutions": map[string]any{
-			"get": map[string]any{
-				"summary":     "List all registered institutions",
-				"operationId": "listInstitutions",
-				"parameters":  paginationParams(),
-				"responses":   map[string]any{"200": responseRef("InstitutionPage"), "400": errorResponse(), "504": errorResponse()},
-			},
-		},
-		"/api/institutions/{address}": map[string]any{
-			"get": map[string]any{
-				"summary":     "Get a single institution by Stellar address",
-				"operationId": "getInstitution",
-				"parameters":  []map[string]any{pathParam("address", "Stellar account address of the institution")},
-				"responses": map[string]any{
-					"200": responseRef("Institution"),
-					"404": errorResponse(),
-					"504": errorResponse(),
-				},
-			},
-		},
-		"/api/institutions/{address}/stats": map[string]any{
-			"get": map[string]any{
-				"summary":     "Per-institution grant and term totals aggregated in SQL",
-				"operationId": "getInstitutionStats",
-				"parameters":  []map[string]any{pathParam("address", "Stellar account address of the institution")},
-				"responses": map[string]any{
-					"200": responseRef("InstitutionStats"),
-					"404": errorResponse(),
-					"504": errorResponse(),
-				},
-			},
-		},
-		"/api/institutions/{address}/grants": map[string]any{
-			"get": map[string]any{
-				"summary":     "List grants directed at one institution",
-				"operationId": "listInstitutionGrants",
-				"parameters": []map[string]any{
-					pathParam("address", "Stellar account address of the institution"),
-					queryParam("status", "Filter by grant status (e.g. active)"),
-					pageLimitParam(),
-					queryParam("cursor", "Opaque cursor returned as next_cursor on the previous page"),
-				},
-				"responses": map[string]any{
-					"200": responseRef("GrantPage"),
-					"400": errorResponse(),
-					"404": errorResponse(),
-					"504": errorResponse(),
-				},
-			},
-		},
-		"/api/institutions/{address}/reviews": map[string]any{
-			"get": map[string]any{
-				"summary":     "List reviews and cached rating for an institution",
-				"operationId": "listInstitutionReviews",
-				"parameters":  []map[string]any{pathParam("address", "Stellar account address of the institution")},
-				"responses": map[string]any{
-					"200": map[string]any{"description": "Institution reviews and cached rating"},
-					"404": errorResponse(),
-				},
-			},
-			"post": map[string]any{
-				"summary":     "Submit a sponsor review",
-				"operationId": "submitInstitutionReview",
-				"parameters":  []map[string]any{pathParam("address", "Stellar account address of the institution")},
-				"responses": map[string]any{
-					"201": map[string]any{"description": "Review created"},
-					"400": errorResponse(),
-					"403": errorResponse(),
-					"409": errorResponse(),
-				},
-			},
-		},
-		"/api/reviews": map[string]any{
-			"post": map[string]any{
-				"summary":     "Submit an institution review",
-				"operationId": "submitReview",
-				"responses": map[string]any{
-					"201": map[string]any{"description": "Review created"},
-					"400": errorResponse(),
-					"403": errorResponse(),
-					"409": errorResponse(),
-				},
-			},
-		},
-		"/api/grants": map[string]any{
-			"get": map[string]any{
-				"summary":     "List grants, optionally filtered",
-				"operationId": "listGrants",
-				"parameters": []map[string]any{
-					queryParam("sponsor", "Filter by sponsor Stellar address"),
-					queryParam("institution", "Filter by institution Stellar address"),
-					queryParam("status", "Filter by grant status (e.g. active)"),
-					pageLimitParam(),
-					queryParam("cursor", "Opaque cursor returned as next_cursor on the previous page"),
-				},
-				"responses": map[string]any{"200": responseRef("GrantPage"), "400": errorResponse(), "504": errorResponse()},
-			},
-		},
-		"/api/grants/due": map[string]any{
-			"get": map[string]any{
-				"summary":     "Settlement queue: terms releasable now",
-				"operationId": "listDueTerms",
-				"parameters": []map[string]any{
-					integerQueryParam("as_of", "Non-negative Unix timestamp to evaluate against (default: now)", map[string]any{"type": "integer", "format": "int64", "minimum": 0}),
-					pageLimitParam(),
-				},
-				"responses": map[string]any{
-					"200": responseRef("DueTerms"),
-					"400": errorResponse(),
-					"504": errorResponse(),
-				},
-			},
-		},
-		"/api/grants/{id}": map[string]any{
-			"get": map[string]any{
-				"summary":     "Get a single grant by id",
-				"operationId": "getGrant",
-				"parameters":  []map[string]any{pathParam("id", "Numeric grant id")},
-				"responses": map[string]any{
-					"200": responseRef("Grant"),
-					"400": errorResponse(),
-					"404": errorResponse(),
-					"504": errorResponse(),
-				},
-			},
-		},
-		"/api/grants/{id}/terms": map[string]any{
-			"get": map[string]any{
-				"summary":     "List the milestone terms of a grant",
-				"operationId": "listTerms",
-				"parameters":  []map[string]any{pathParam("id", "Numeric grant id")},
-				"responses": map[string]any{
-					"200": responseRef("Terms"),
-					"400": errorResponse(),
-					"404": errorResponse(),
-					"504": errorResponse(),
-				},
-			},
-		},
-		"/api/grants/{id}/lifecycle": map[string]any{
-			"get": map[string]any{
-				"summary":     "Grant and term state transitions in chain order",
-				"operationId": "getGrantLifecycle",
-				"parameters":  []map[string]any{pathParam("id", "Numeric grant id")},
-				"responses": map[string]any{
-					"200": responseRef("GrantLifecycle"),
-					"400": errorResponse(),
-					"404": errorResponse(),
-					"504": errorResponse(),
-				},
-			},
-		},
-		"/api/grants/{id}/terms/{index}": map[string]any{
-			"get": map[string]any{
-				"summary":     "Get one milestone term with release eligibility",
-				"operationId": "getTerm",
-				"parameters": []map[string]any{
-					pathParam("id", "Numeric grant id"),
-					pathParam("index", "Zero-based term index"),
-				},
-				"responses": map[string]any{
-					"200": responseRef("TermDetail"),
-					"400": errorResponse(),
-					"404": errorResponse(),
-				},
-			},
-		},
-		"/api/activity": map[string]any{
-			"get": map[string]any{
-				"summary":     "Recent indexed activity",
-				"operationId": "listActivity",
-				"parameters":  paginationParams(),
-				"responses":   map[string]any{"200": responseRef("ActivityPage"), "400": errorResponse(), "504": errorResponse()},
-			},
-		},
-		"/api/activity/stream": map[string]any{
-			"get": map[string]any{
-				"summary":     "Server-Sent Events stream of live indexed activity",
-				"operationId": "streamActivity",
-				"responses": map[string]any{
-					"200": map[string]any{
-						"description": "A text/event-stream of activity events",
-						"content": map[string]any{
-							"text/event-stream": map[string]any{
-								"schema": map[string]any{"type": "string"},
-							},
-						},
-					},
-					"503": errorResponse(),
-				},
-			},
-		},
-		"/api/subscriptions": map[string]any{
-			"get": map[string]any{
-				"summary":     "List subscriptions, optionally filtered by subscriber address",
-				"operationId": "listSubscriptions",
-				"parameters":  []map[string]any{queryParam("address", "Filter by subscriber Stellar address")},
-				"responses":   map[string]any{"200": responseRef("SubscriptionList")},
-			},
-			"post": map[string]any{
-				"summary":     "Subscribe an address to updates on a grant or institution",
-				"operationId": "createSubscription",
-				"requestBody": map[string]any{
-					"required": true,
-					"content": map[string]any{
-						"application/json": map[string]any{
-							"schema": map[string]any{"$ref": "#/components/schemas/SubscriptionRequest"},
-						},
-					},
-				},
-				"responses": map[string]any{
-					"200": responseRef("Subscription"),
-					"201": responseRef("Subscription"),
-					"400": errorResponse(),
-					"404": errorResponse(),
-				},
-			},
-		},
-		"/api/subscriptions/{id}": map[string]any{
-			"delete": map[string]any{
-				"summary":     "Unsubscribe by deleting a subscription",
-				"operationId": "deleteSubscription",
-				"parameters":  []map[string]any{pathParam("id", "Numeric subscription id")},
-				"responses": map[string]any{
-					"204": map[string]any{"description": "Subscription deleted"},
-					"400": errorResponse(),
-					"404": errorResponse(),
-				},
-			},
-		},
-		"/api/subscriptions/stream": map[string]any{
-			"get": map[string]any{
-				"summary":     "Server-Sent Events stream of queued notifications for a subscriber",
-				"operationId": "streamSubscriptionNotifications",
-				"parameters":  []map[string]any{queryParam("address", "Subscriber Stellar address")},
-				"responses": map[string]any{
-					"200": map[string]any{
-						"description": "A text/event-stream of notification events",
-						"content": map[string]any{
-							"text/event-stream": map[string]any{
-								"schema": map[string]any{"type": "string"},
-							},
-						},
-					},
-					"400": errorResponse(),
-					"503": errorResponse(),
-				},
-			},
-		},
-		"/api/stats": map[string]any{
-			"get": map[string]any{
-				"summary":     "Aggregate counts across the read model",
-				"operationId": "getStats",
-				"responses": map[string]any{
-					"200": responseRef("Stats"),
-					"504": errorResponse(),
-				},
-			},
-		},
-		"/api/indexer": map[string]any{
-			"get": map[string]any{
-				"summary":     "Indexer progress and skipped-history report",
-				"operationId": "getIndexerStatus",
-				"responses": map[string]any{
-					"200": responseRef("IndexerStatus"),
-					"504": errorResponse(),
-				},
-			},
-		},
-		"/api/notification-preferences/{address}": map[string]any{
-			"get": map[string]any{
-				"summary":     "Get a sponsor's notification preferences",
-				"operationId": "getNotificationPreferences",
-				"parameters":  []map[string]any{pathParam("address", "Sponsor Stellar account address")},
-				"responses": map[string]any{
-					"200": responseRef("NotificationPreference"),
-					"400": errorResponse(),
-					"404": errorResponse(),
-				},
-			},
-			"put": map[string]any{
-				"summary":     "Create or replace a sponsor's notification preferences",
-				"operationId": "upsertNotificationPreferences",
-				"parameters":  []map[string]any{pathParam("address", "Sponsor Stellar account address")},
-				"requestBody": map[string]any{
-					"required": false,
-					"content":  map[string]any{"application/json": map[string]any{"schema": map[string]any{"$ref": "#/components/schemas/NotificationPreferenceInput"}}},
-				},
-				"responses": map[string]any{
-					"200": responseRef("NotificationPreference"),
-					"400": errorResponse(),
-				},
-			},
-			"delete": map[string]any{
-				"summary":     "Delete a sponsor's notification preferences",
-				"operationId": "deleteNotificationPreferences",
-				"parameters":  []map[string]any{pathParam("address", "Sponsor Stellar account address")},
-				"responses": map[string]any{
-					"204": map[string]any{"description": "Deleted"},
-					"400": errorResponse(),
-					"404": errorResponse(),
-				},
-			},
-		},
-		"/api/notification-preferences": map[string]any{
-			"post": map[string]any{
-				"summary":     "Create notification preferences for a sponsor",
-				"operationId": "createNotificationPreferences",
-				"requestBody": map[string]any{
-					"required": true,
-					"content":  map[string]any{"application/json": map[string]any{"schema": map[string]any{"$ref": "#/components/schemas/NotificationPreferenceInput"}}},
-				},
-				"responses": map[string]any{
-					"201": responseRef("NotificationPreference"),
-					"400": errorResponse(),
-					"409": errorResponse(),
-				},
-			},
-		},
 		"/openapi.json": map[string]any{
 			"get": map[string]any{
 				"summary":     "This OpenAPI 3.1 document",
@@ -427,6 +124,251 @@ func openAPIPaths() map[string]any {
 					},
 				},
 			},
+		},
+	}
+	// The unversioned /api/* routes are a deprecated alias of /api/v1; the
+	// versioned prefixes are the supported surface. Operation ids carry a
+	// version suffix so they stay unique across the document.
+	merge := func(items map[string]any) {
+		for p, item := range items {
+			paths[p] = item
+		}
+	}
+	merge(apiPathItems("/api", "", true))
+	merge(apiPathItems("/api/"+apiVersionV1, "V1", false))
+	merge(apiPathItems("/api/"+apiVersionV2, "V2", false))
+	return paths
+}
+
+// apiPathItems returns the OpenAPI path items for one API prefix (/api,
+// /api/v1 or /api/v2). opSuffix keeps operationIds unique across versions.
+func apiPathItems(prefix, opSuffix string, deprecated bool) map[string]any {
+	op := func(id, summary string, params []map[string]any, responses map[string]any) map[string]any {
+		m := map[string]any{
+			"summary":     summary,
+			"operationId": id + opSuffix,
+			"responses":   responses,
+		}
+		if params != nil {
+			m["parameters"] = params
+		}
+		if deprecated {
+			m["deprecated"] = true
+		}
+		return m
+	}
+	streamOK := map[string]any{
+		"description": "A text/event-stream of activity events",
+		"content": map[string]any{
+			"text/event-stream": map[string]any{
+				"schema": map[string]any{"type": "string"},
+			},
+		},
+	}
+	return map[string]any{
+		prefix + "/institutions": map[string]any{
+			"get": op("listInstitutions", "List all registered institutions", paginationParams(),
+				map[string]any{"200": responseRef("InstitutionPage"), "400": errorResponse()}),
+		},
+		prefix + "/institutions/{address}": map[string]any{
+			"get": op("getInstitution", "Get a single institution by Stellar address",
+				[]map[string]any{pathParam("address", "Stellar account address of the institution")},
+				map[string]any{
+					"200": responseRef("Institution"),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/institutions/{address}/stats": map[string]any{
+			"get": op("getInstitutionStats", "Per-institution grant and term totals aggregated in SQL",
+				[]map[string]any{pathParam("address", "Stellar account address of the institution")},
+				map[string]any{
+					"200": responseRef("InstitutionStats"),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/institutions/{address}/grants": map[string]any{
+			"get": op("listInstitutionGrants", "List the grants of one institution",
+				[]map[string]any{
+					pathParam("address", "Stellar account address of the institution"),
+					queryParam("status", "Filter by grant status (e.g. active)"),
+					queryParam("limit", "Maximum number of grants to return (default 50)"),
+					queryParam("cursor", "Opaque cursor from a previous page"),
+				},
+				map[string]any{
+					"200": responseRef("GrantPage"),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/institutions/{address}/reviews": map[string]any{
+			"get": op("listInstitutionReviews", "List reviews and cached rating for an institution",
+				[]map[string]any{pathParam("address", "Stellar account address of the institution")},
+				map[string]any{
+					"200": map[string]any{"description": "Institution reviews and cached rating"},
+					"404": errorResponse(),
+				}),
+			"post": op("submitInstitutionReview", "Submit a sponsor review for an institution",
+				[]map[string]any{pathParam("address", "Stellar account address of the institution")},
+				map[string]any{
+					"201": map[string]any{"description": "Review created"},
+					"400": errorResponse(),
+					"403": errorResponse(),
+					"409": errorResponse(),
+				}),
+		},
+		prefix + "/reviews": map[string]any{
+			"post": op("submitReview", "Submit an institution review",
+				nil,
+				map[string]any{
+					"201": map[string]any{"description": "Review created"},
+					"400": errorResponse(),
+					"403": errorResponse(),
+					"409": errorResponse(),
+				}),
+		},
+		prefix + "/grants": map[string]any{
+			"get": op("listGrants", "List grants, optionally filtered",
+				[]map[string]any{
+					queryParam("sponsor", "Filter by sponsor Stellar address"),
+					queryParam("institution", "Filter by institution Stellar address"),
+					queryParam("status", "Filter by grant status (e.g. active)"),
+					pageLimitParam(),
+					queryParam("cursor", "Opaque cursor returned as next_cursor on the previous page"),
+				},
+				map[string]any{"200": responseRef("GrantPage"), "400": errorResponse()}),
+		},
+		prefix + "/grants/due": map[string]any{
+			"get": op("listDueTerms", "Settlement queue: terms releasable now",
+				[]map[string]any{
+					queryParam("as_of", "Unix timestamp to evaluate against (default: now)"),
+					queryParam("limit", "Maximum number of entries to return (default 50)"),
+				},
+				map[string]any{
+					"200": responseRef("DueTerms"),
+					"400": errorResponse(),
+				}),
+		},
+		prefix + "/grants/{id}": map[string]any{
+			"get": op("getGrant", "Get a single grant by id",
+				[]map[string]any{pathParam("id", "Numeric grant id")},
+				map[string]any{
+					"200": responseRef("Grant"),
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/grants/{id}/terms": map[string]any{
+			"get": op("listTerms", "List the milestone terms of a grant",
+				[]map[string]any{pathParam("id", "Numeric grant id")},
+				map[string]any{
+					"200": responseRef("Terms"),
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/grants/{id}/terms/{index}": map[string]any{
+			"get": op("getTerm", "Get one milestone term with release eligibility",
+				[]map[string]any{
+					pathParam("id", "Numeric grant id"),
+					pathParam("index", "Zero-based term index"),
+				},
+				map[string]any{
+					"200": responseRef("TermDetail"),
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/grants/{id}/lifecycle": map[string]any{
+			"get": op("getGrantLifecycle", "Grant and term state transitions in chain order",
+				[]map[string]any{pathParam("id", "Numeric grant id")},
+				map[string]any{
+					"200": responseRef("GrantLifecycle"),
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/activity": map[string]any{
+			"get": op("listActivity", "Recent indexed activity", paginationParams(),
+				map[string]any{"200": responseRef("ActivityPage"), "400": errorResponse()}),
+		},
+		prefix + "/activity/stream": map[string]any{
+			"get": op("streamActivity", "Server-Sent Events stream of live indexed activity", nil,
+				map[string]any{
+					"200": streamOK,
+					"503": errorResponse(),
+				}),
+		},
+		prefix + "/subscriptions": map[string]any{
+			"get": op("listSubscriptions", "List the subscriptions registered for an address",
+				[]map[string]any{queryParam("address", "Subscriber Stellar address")},
+				map[string]any{
+					"200": responseRef("SubscriptionList"),
+					"400": errorResponse(),
+				}),
+			"post": op("createSubscription", "Register a subscription to grant or institution updates",
+				nil,
+				map[string]any{
+					"200": responseRef("Subscription"),
+					"201": responseRef("Subscription"),
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/subscriptions/stream": map[string]any{
+			"get": op("streamSubscriptions", "Server-Sent Events stream of a subscriber's notifications",
+				[]map[string]any{queryParam("address", "Subscriber Stellar address")},
+				map[string]any{
+					"200": streamOK,
+					"400": errorResponse(),
+				}),
+		},
+		prefix + "/subscriptions/{id}": map[string]any{
+			"delete": op("deleteSubscription", "Remove a subscription by id",
+				[]map[string]any{pathParam("id", "Numeric subscription id")},
+				map[string]any{
+					"204": map[string]any{"description": "Subscription removed"},
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
+		},
+		prefix + "/stats": map[string]any{
+			"get": op("getStats", "Aggregate counts across the read model", nil,
+				map[string]any{"200": responseRef("Stats")}),
+		},
+		prefix + "/indexer": map[string]any{
+			"get": op("getIndexerStatus", "Indexer progress and skipped-history report", nil,
+				map[string]any{"200": responseRef("IndexerStatus")}),
+		},
+		prefix + "/notification-preferences": map[string]any{
+			"post": op("createNotificationPreferences", "Create notification preferences for a sponsor address",
+				nil,
+				map[string]any{
+					"201": map[string]any{"description": "Notification preferences created"},
+					"400": errorResponse(),
+					"409": errorResponse(),
+				}),
+		},
+		prefix + "/notification-preferences/{address}": map[string]any{
+			"get": op("getNotificationPreferences", "Get notification preferences for a sponsor address",
+				[]map[string]any{pathParam("address", "Sponsor Stellar address")},
+				map[string]any{
+					"200": map[string]any{"description": "Notification preferences"},
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
+			"put": op("updateNotificationPreferences", "Create or update notification preferences for a sponsor address",
+				[]map[string]any{pathParam("address", "Sponsor Stellar address")},
+				map[string]any{
+					"200": map[string]any{"description": "Notification preferences updated"},
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
+			"delete": op("deleteNotificationPreferences", "Delete notification preferences for a sponsor address",
+				[]map[string]any{pathParam("address", "Sponsor Stellar address")},
+				map[string]any{
+					"204": map[string]any{"description": "Notification preferences deleted"},
+					"400": errorResponse(),
+					"404": errorResponse(),
+				}),
 		},
 	}
 }
