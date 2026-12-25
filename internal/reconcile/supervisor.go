@@ -32,11 +32,12 @@ func NewSupervisor(run func(ctx context.Context) (Report, error), record func(ct
 
 // Trigger starts a pass if none is running. Calls that arrive while a pass is in
 // flight return immediately — the in-progress pass is assumed to cover the need.
-func (s *Supervisor) Trigger(ctx context.Context) {
+// It reports whether this call started a pass.
+func (s *Supervisor) Trigger(ctx context.Context) bool {
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	s.running = true
 	s.mu.Unlock()
@@ -57,6 +58,7 @@ func (s *Supervisor) Trigger(ctx context.Context) {
 			slog.Default().ErrorContext(ctx, "reconcile supervisor record outcome", "error", err)
 		}
 	}()
+	return true
 }
 
 // StartPeriodic runs a pass every interval until ctx is cancelled. An interval

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/tetedu/tuitio-backend/internal/metrics"
@@ -42,6 +43,13 @@ func (s *Server) requestTimeoutMiddleware(next http.Handler) http.Handler {
 func maxRequestBodyMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Admin routes enforce their own body cap inside the audit wrapper so
+		// that an oversized request is still recorded in the audit trail. Let
+		// them read the body themselves instead of rejecting it here first.
+		if strings.HasPrefix(r.URL.Path, "/api/admin/") {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -120,7 +120,7 @@ func (s *Store) ConnectionPoolStats() (acquired, maximum int32) {
 }
 
 func (s *Store) migrate(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, schema)
+	_, err := s.pool.Exec(ctx, schema+auditSchema)
 	return err
 }
 

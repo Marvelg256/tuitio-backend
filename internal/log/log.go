@@ -155,6 +155,7 @@ func LogConfig(ctx context.Context, c config.Config) {
 		"database_url_set", c.DatabaseURL != "",
 		"db_max_conns", c.DBMaxConns,
 		"db_max_conn_lifetime_seconds", c.DBMaxConnLifetimeSeconds,
+		"admin_identities", len(c.AdminTokens),
 		"log_level", levelVar.Level().String(),
 	)
 }

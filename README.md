@@ -23,7 +23,8 @@ them into a Postgres read model the frontend can query.
 - **Applies** them to Postgres idempotently — the cursor and the events it
   covers commit in one transaction, and every write is a max- or upsert-style
   operation, so a crash mid-batch replays to the same state.
-- **Serves** a read-only REST API.
+- **Serves** a REST API: public reads, plus authenticated and audited admin
+  actions.
 
 ## API
 
@@ -51,6 +52,8 @@ them into a Postgres read model the frontend can query.
 | `GET /api/subscriptions/stream?address=` | Server-Sent Events stream of queued notifications for a subscriber (text/event-stream) |
 | `GET /api/stats` | protocol counters |
 | `GET /api/indexer` | indexing progress, lag, skipped history, last reconciliation |
+| `POST /api/admin/reconcile` | admin: start a reconciliation pass in the background (`202` with `started` or `already_running`) |
+| `GET /api/admin/audit?limit=&cursor=` | admin: the audit trail, newest first, keyset-paginated on `id` |
 | `POST /api/webhooks` | register a callback URL for grant state changes (returns the signing secret once) |
 | `GET /api/webhooks` | registered webhook subscriptions (secrets omitted) |
 | `DELETE /api/webhooks/{id}` | unregister a webhook subscription and its delivery log |
@@ -349,7 +352,9 @@ the indexer may go without advancing before `/readyz` reports not-ready,
 default 120), `DB_CONNECT_MAX_WAIT_SECONDS` (how long to retry the initial
 database connection on boot before exiting, so a database that is still waking
 or was just recreated does not crash-loop the service; default 60, 0 to fail
-fast), `WEBHOOK_MAX_ATTEMPTS` (default 5), `WEBHOOK_BASE_BACKOFF_SECONDS`
+fast), `ADMIN_TOKENS` (comma-separated `name:token` pairs, one per admin, tokens
+at least 32 characters; empty disables the admin API), `WEBHOOK_MAX_ATTEMPTS`
+(default 5), `WEBHOOK_BASE_BACKOFF_SECONDS`
 (default 5, doubled per retry), `WEBHOOK_POLL_SECONDS` (default 2),
 `LOG_FORMAT` (JSON by default; set to `text` for human-readable output),
 `LOG_LEVEL` (`debug`, `info`, `warn`, or `error`; defaults to `info`),

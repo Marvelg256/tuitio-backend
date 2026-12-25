@@ -39,6 +39,9 @@ type Server struct {
 	statsCacheTTL  time.Duration
 	requestTimeout time.Duration
 	grantReader    grantStateReader
+
+	admins           []adminIdentity
+	triggerReconcile func() bool
 }
 
 type grantStateReader interface {
@@ -53,6 +56,8 @@ type apiStore interface {
 	SubmitReview(context.Context, string, string, int, string) (store.Review, error)
 	GrantsPage(context.Context, string, string, string, string, int) ([]store.Grant, string, error)
 	GrantsPageFiltered(context.Context, store.GrantFilter, string, int) ([]store.Grant, string, error)
+	RecordAdminAudit(context.Context, store.AdminAudit) error
+	AdminAuditPage(context.Context, string, int) ([]store.AdminAudit, string, error)
 	GrantActivityPage(context.Context, int64, string, int) ([]store.Activity, string, error)
 	SearchAddresses(context.Context, string, int) (store.SearchResults, error)
 	DueTerms(context.Context, int64, int) ([]store.DueTerm, error)
@@ -239,6 +244,7 @@ func (s *Server) versionedRoutes(version string) []route {
 // this list against the spec.
 func (s *Server) routes() []route {
 	routes := s.rootRoutes()
+	routes = append(routes, s.adminRoutes()...)
 	routes = append(routes, s.legacyAPIRoutes()...)
 	routes = append(routes, s.versionedRoutes(apiVersionV1)...)
 	routes = append(routes, s.versionedRoutes(apiVersionV2)...)
@@ -257,6 +263,12 @@ func (s *Server) routesMux() *http.ServeMux {
 	mux.Handle("GET /metrics", metrics.Handler())
 	for _, r := range s.rootRoutes() {
 		mux.HandleFunc(r.method+" "+r.pattern, r.handler)
+	}
+	// Admin routes live at fixed, unversioned /api/admin/* paths and carry the
+	// authentication + audit wrapper. They are registered as more specific
+	// patterns than "/api/", so they take precedence over the version mux.
+	for _, r := range s.adminRoutes() {
+		mux.HandleFunc(r.method+" "+r.pattern, s.admin(r))
 	}
 	mux.Handle("/api/", s.newVersionMux())
 	return mux
@@ -309,6 +321,8 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"PUT /api/v1/notification-preferences/{address}",
 			"DELETE /api/v1/notification-preferences/{address}",
 			"GET /api/v2/* (same routes, next breaking-change line)",
+			"POST /api/admin/reconcile",
+			"GET /api/admin/audit?limit=&cursor=",
 			"GET /metrics",
 			"GET /openapi.json",
 		},

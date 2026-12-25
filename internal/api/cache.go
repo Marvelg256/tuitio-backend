@@ -19,7 +19,8 @@ const defaultCacheMaxAge = 5
 //
 // /healthz and /api/indexer are deliberately excluded and pinned to
 // no-store: a stale "ok" hides an outage, and a stale lag number hides a
-// stalled indexer.
+// stalled indexer. /api/admin/ is excluded too, because its responses are
+// authenticated and must never land in a shared cache.
 type cacheMiddleware struct {
 	maxAge int
 	next   http.Handler
@@ -64,7 +65,7 @@ func (m *cacheMiddleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// the legacy /api/* alias.
 	endpoint := unversionedAPIPath(r.URL.Path)
 	switch {
-	case endpoint == "/healthz" || endpoint == "/api/indexer":
+	case endpoint == "/healthz" || endpoint == "/api/indexer" || strings.HasPrefix(r.URL.Path, "/api/admin/"):
 		w.Header().Set("Cache-Control", "no-store")
 		m.next.ServeHTTP(w, r)
 		return
