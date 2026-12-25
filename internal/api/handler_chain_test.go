@@ -61,30 +61,31 @@ func TestAssembledHandlerSmoke(t *testing.T) {
 	for _, endpoint := range descriptor.Endpoints {
 		method, target, ok := strings.Cut(endpoint, " ")
 		if !ok {
-			t.Errorf("malformed service descriptor endpoint %q", endpoint)
-			continue
-		}
-		// The smoke test can only safely probe GET endpoints; mutating
-		// endpoints (POST/DELETE, e.g. the subscriptions API) are advertised in
-		// the descriptor but exercised by their own handler tests.
-		if method != http.MethodGet {
+			t.Errorf("invalid service descriptor endpoint %q", endpoint)
 			continue
 		}
 		target = replacements.Replace(target)
-		resp, err := client.Get(ts.URL + target)
+		req, err := http.NewRequest(method, ts.URL+target, nil)
 		if err != nil {
-			t.Errorf("GET %s: %v", target, err)
+			t.Errorf("%s %s: %v", method, target, err)
 			continue
 		}
-		if resp.StatusCode >= http.StatusInternalServerError {
-			t.Errorf("GET %s returned %d", target, resp.StatusCode)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Errorf("%s %s: %v", method, target, err)
+			continue
+		}
+		if resp.StatusCode >= http.StatusInternalServerError &&
+			!(method == http.MethodPost && strings.Contains(target, "/admin/grants/import") &&
+				resp.StatusCode == http.StatusServiceUnavailable) {
+			t.Errorf("%s %s returned %d", method, target, resp.StatusCode)
 		}
 		// Server-Sent Events endpoints (any version prefix) are open-ended, so
 		// reading the body to completion would block forever; probing the
 		// status is enough here.
 		if !strings.Contains(target, "/stream") {
 			if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-				t.Errorf("read GET %s response: %v", target, err)
+				t.Errorf("read %s %s response: %v", method, target, err)
 			}
 		}
 		resp.Body.Close()

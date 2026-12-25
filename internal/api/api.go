@@ -5,14 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/tetedu/tuitio-backend/internal/activity"
+	"github.com/tetedu/tuitio-backend/internal/chain"
 	"github.com/tetedu/tuitio-backend/internal/metrics"
 	"github.com/tetedu/tuitio-backend/internal/store"
 )
@@ -35,6 +38,11 @@ type Server struct {
 	readyMaxStale  time.Duration
 	statsCacheTTL  time.Duration
 	requestTimeout time.Duration
+	grantReader    grantStateReader
+}
+
+type grantStateReader interface {
+	Grant(context.Context, uint64) (chain.GrantState, error)
 }
 
 type apiStore interface {
@@ -54,6 +62,7 @@ type apiStore interface {
 	Stats(context.Context) (store.Stats, error)
 	IndexerStatus(context.Context) (store.IndexerStatus, error)
 	Apply(context.Context, []store.Applied, int64) error
+	ImportGrants(context.Context, []store.Grant) error
 	RecordProgress(context.Context, int64, int64) error
 	Close()
 	CreateSubscription(context.Context, store.Subscription) (store.Subscription, bool, error)
@@ -97,6 +106,13 @@ func newServer(st apiStore) *Server {
 		statsCacheTTL:  defaultStatsCacheTTL,
 		requestTimeout: defaultRequestTimeout,
 	}
+}
+
+// SetGrantStateReader attaches the contract reader used to validate imported
+// grants against authoritative escrow state.
+func (s *Server) SetGrantStateReader(reader grantStateReader) *Server {
+	s.grantReader = reader
+	return s
 }
 
 // WithStatsCacheTTL sets how long GET /api/stats may serve a cached aggregate
@@ -171,6 +187,7 @@ func (s *Server) apiRoutes() []route {
 		{"GET", "/grants/{id}/terms", s.terms},
 		{"GET", "/grants/{id}/terms/{index}", s.term},
 		{"GET", "/grants/{id}/lifecycle", s.grantLifecycle},
+		{"POST", "/admin/grants/import", s.importGrants},
 		{"GET", "/activity", s.activity},
 		{"GET", "/activity/stream", s.activityStream},
 		{"GET", "/subscriptions", s.subscriptions},
@@ -275,6 +292,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 			"GET /api/v1/subscriptions/stream?address=",
 			"GET /api/v1/stats",
 			"GET /api/v1/indexer",
+			"POST /api/v1/admin/grants/import",
 			"GET /api/v1/webhooks",
 			"POST /api/v1/webhooks",
 			"DELETE /api/v1/webhooks/{id}",
@@ -592,6 +610,154 @@ func (s *Server) terms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+type grantImportInput struct {
+	GrantID     *int64  `json:"grant_id"`
+	Sponsor     *string `json:"sponsor"`
+	Beneficiary *string `json:"beneficiary"`
+	Institution *string `json:"institution"`
+	Token       *string `json:"token"`
+	TermAmount  *int64  `json:"term_amount"`
+	TermsTotal  *int    `json:"terms_total"`
+	NextTerm    *int    `json:"next_term"`
+	Status      *string `json:"status"`
+	CreatedAt   *int64  `json:"created_at"`
+}
+
+type grantImportResult struct {
+	Index   int    `json:"index"`
+	GrantID *int64 `json:"grant_id,omitempty"`
+	Status  string `json:"status"`
+	Error   string `json:"error,omitempty"`
+}
+
+type grantImportResponse struct {
+	Total     int                 `json:"total"`
+	Succeeded int                 `json:"succeeded"`
+	Failed    int                 `json:"failed"`
+	Results   []grantImportResult `json:"results"`
+}
+
+func (s *Server) importGrants(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil || s.grantReader == nil {
+		writeError(w, http.StatusServiceUnavailable, "grant import dependencies not configured")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var input []grantImportInput
+	if err := decoder.Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "body must be a JSON array of grant records")
+		return
+	}
+	if input == nil {
+		writeError(w, http.StatusBadRequest, "body must be a JSON array of grant records")
+		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "body must contain exactly one JSON array")
+		return
+	}
+
+	response := grantImportResponse{Total: len(input), Results: make([]grantImportResult, 0, len(input))}
+	validated := make([]store.Grant, 0, len(input))
+	for i, record := range input {
+		result, grant, err := s.validateImportedGrant(r.Context(), i, record)
+		if err != nil {
+			result.Status = "failure"
+			result.Error = err.Error()
+			response.Failed++
+		} else {
+			result.Status = "success"
+			validated = append(validated, grant)
+			response.Succeeded++
+		}
+		response.Results = append(response.Results, result)
+	}
+	if len(validated) > 0 {
+		if err := s.store.ImportGrants(r.Context(), validated); err != nil {
+			writeInternal(w, r, "import grants", err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) validateImportedGrant(ctx context.Context, index int, record grantImportInput) (grantImportResult, store.Grant, error) {
+	result := grantImportResult{Index: index, GrantID: record.GrantID}
+	if record.GrantID == nil || record.Sponsor == nil || record.Beneficiary == nil ||
+		record.Institution == nil || record.Token == nil || record.TermAmount == nil ||
+		record.TermsTotal == nil || record.NextTerm == nil || record.Status == nil || record.CreatedAt == nil {
+		return result, store.Grant{}, errors.New("all grant fields are required")
+	}
+	if *record.GrantID < 0 {
+		return result, store.Grant{}, errors.New("grant_id must be non-negative")
+	}
+
+	onChain, err := s.grantReader.Grant(ctx, uint64(*record.GrantID))
+	if errors.Is(err, chain.ErrNotFound) {
+		return result, store.Grant{}, errors.New("grant not found in contract state")
+	}
+	if err != nil {
+		slog.Default().WarnContext(ctx, "grant import contract validation failed", "grant_id", *record.GrantID, "error", err)
+		return result, store.Grant{}, errors.New("failed to read grant from contract state")
+	}
+	const maxDatabaseInt = uint32(1<<31 - 1)
+	if onChain.Status > chain.GrantCancelled ||
+		onChain.CreatedAt > uint64(^uint64(0)>>1) ||
+		onChain.TermsTotal > maxDatabaseInt ||
+		onChain.NextTerm > maxDatabaseInt {
+		return result, store.Grant{}, errors.New("contract state contains unsupported grant values")
+	}
+
+	grant := store.Grant{
+		GrantID:     *record.GrantID,
+		Sponsor:     *record.Sponsor,
+		Beneficiary: *record.Beneficiary,
+		Institution: *record.Institution,
+		Token:       *record.Token,
+		TermAmount:  *record.TermAmount,
+		TermsTotal:  *record.TermsTotal,
+		NextTerm:    *record.NextTerm,
+		Status:      *record.Status,
+		CreatedAt:   *record.CreatedAt,
+	}
+	var mismatches []string
+	if grant.Sponsor != onChain.Sponsor {
+		mismatches = append(mismatches, "sponsor")
+	}
+	if grant.Beneficiary != onChain.Beneficiary {
+		mismatches = append(mismatches, "beneficiary")
+	}
+	if grant.Institution != onChain.Institution {
+		mismatches = append(mismatches, "institution")
+	}
+	if grant.Token != onChain.Token {
+		mismatches = append(mismatches, "token")
+	}
+	if grant.TermAmount != onChain.TermAmount {
+		mismatches = append(mismatches, "term_amount")
+	}
+	if grant.TermsTotal != int(onChain.TermsTotal) {
+		mismatches = append(mismatches, "terms_total")
+	}
+	if grant.NextTerm != int(onChain.NextTerm) {
+		mismatches = append(mismatches, "next_term")
+	}
+	if grant.Status != chain.GrantStatusName(onChain.Status) {
+		mismatches = append(mismatches, "status")
+	}
+	if grant.CreatedAt != int64(onChain.CreatedAt) {
+		mismatches = append(mismatches, "created_at")
+	}
+	if len(mismatches) > 0 {
+		return result, store.Grant{}, fmt.Errorf("grant fields do not match contract state: %s", strings.Join(mismatches, ", "))
+	}
+	return result, grant, nil
 }
 
 func (s *Server) term(w http.ResponseWriter, r *http.Request) {

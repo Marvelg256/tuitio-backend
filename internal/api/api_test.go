@@ -16,6 +16,7 @@ import (
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
 	"github.com/tetedu/tuitio-backend/internal/activity"
+	"github.com/tetedu/tuitio-backend/internal/chain"
 	"github.com/tetedu/tuitio-backend/internal/log"
 	"github.com/tetedu/tuitio-backend/internal/store"
 	"github.com/tetedu/tuitio-backend/internal/testfixtures"
@@ -40,6 +41,10 @@ func TestRoutesAreWired(t *testing.T) {
 		if pattern == "" {
 			t.Errorf("%s: no route registered", p)
 		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/grants/import", nil)
+	if _, pattern := mux.Handler(req); pattern == "" {
+		t.Error("POST /api/admin/grants/import: no route registered")
 	}
 }
 
@@ -308,6 +313,88 @@ func TestDueTermsHandler(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("bad as_of: status = %d, want 400", rec.Code)
+	}
+}
+
+type grantStateReaderFunc func(context.Context, uint64) (chain.GrantState, error)
+
+func (f grantStateReaderFunc) Grant(ctx context.Context, id uint64) (chain.GrantState, error) {
+	return f(ctx, id)
+}
+
+func TestImportGrantsValidatesAndUpsertsPerRecord(t *testing.T) {
+	srv := newTestServer(t)
+	states := map[uint64]chain.GrantState{
+		0: {
+			Sponsor: "GSPONSOR2", Beneficiary: "GSTUDENT", Institution: "GSCHOOL",
+			Token: "CTOKEN", TermAmount: 600, TermsTotal: 4, NextTerm: 1,
+			Status: chain.GrantActive, CreatedAt: 2200,
+		},
+		2: {
+			Sponsor: "GSPONSOR", Beneficiary: "GSTUDENT2", Institution: "GSCHOOL",
+			Token: "CTOKEN", TermAmount: 300, TermsTotal: 2, NextTerm: 0,
+			Status: chain.GrantActive, CreatedAt: 2300,
+		},
+		3: {
+			Sponsor: "GSPONSOR", Beneficiary: "GSTUDENT", Institution: "GSCHOOL",
+			Token: "CTOKEN", TermAmount: 900, TermsTotal: 2, NextTerm: 0,
+			Status: chain.GrantActive, CreatedAt: 2400,
+		},
+	}
+	srv.SetGrantStateReader(grantStateReaderFunc(func(_ context.Context, id uint64) (chain.GrantState, error) {
+		state, ok := states[id]
+		if !ok {
+			return chain.GrantState{}, chain.ErrNotFound
+		}
+		return state, nil
+	}))
+
+	body := `[
+		{"grant_id":0,"sponsor":"GSPONSOR2","beneficiary":"GSTUDENT","institution":"GSCHOOL","token":"CTOKEN","term_amount":600,"terms_total":4,"next_term":1,"status":"active","created_at":2200},
+		{"grant_id":2,"sponsor":"GSPONSOR","beneficiary":"GSTUDENT2","institution":"GSCHOOL","token":"CTOKEN","term_amount":300,"terms_total":2,"next_term":0,"status":"active","created_at":2300},
+		{"grant_id":3,"sponsor":"GSPONSOR","beneficiary":"GSTUDENT","institution":"GSCHOOL","token":"CTOKEN","term_amount":901,"terms_total":2,"next_term":0,"status":"active","created_at":2400},
+		{"grant_id":99,"sponsor":"GSPONSOR","beneficiary":"GSTUDENT","institution":"GSCHOOL","token":"CTOKEN","term_amount":100,"terms_total":1,"next_term":0,"status":"active","created_at":2500}
+	]`
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/grants/import", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var result grantImportResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if result.Total != 4 || result.Succeeded != 2 || result.Failed != 2 {
+		t.Fatalf("result counts = %+v, want total 4, succeeded 2, failed 2", result)
+	}
+	if result.Results[0].Status != "success" || result.Results[1].Status != "success" {
+		t.Fatalf("valid record results = %+v", result.Results[:2])
+	}
+	if result.Results[2].Status != "failure" || result.Results[2].Error != "grant fields do not match contract state: term_amount" {
+		t.Errorf("mismatch result = %+v", result.Results[2])
+	}
+	if result.Results[3].Status != "failure" || result.Results[3].Error != "grant not found in contract state" {
+		t.Errorf("missing grant result = %+v", result.Results[3])
+	}
+
+	updated, err := srv.store.Grant(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("read updated grant: %v", err)
+	}
+	if updated.Sponsor != "GSPONSOR2" || updated.TermAmount != 600 || updated.NextTerm != 1 {
+		t.Errorf("existing grant was not upserted: %+v", updated)
+	}
+	inserted, err := srv.store.Grant(context.Background(), 2)
+	if err != nil {
+		t.Fatalf("read imported grant: %v", err)
+	}
+	if inserted.Beneficiary != "GSTUDENT2" || inserted.CreatedAt != 2300 {
+		t.Errorf("imported grant differs: %+v", inserted)
+	}
+	if _, err := srv.store.Grant(context.Background(), 3); err == nil {
+		t.Error("mismatched grant was inserted")
 	}
 }
 

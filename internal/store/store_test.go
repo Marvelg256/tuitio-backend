@@ -85,6 +85,28 @@ func findGrant(t *testing.T, st *Store, id int64) Grant {
 	return g
 }
 
+func TestImportGrantsRollsBackAsOneTransaction(t *testing.T) {
+	st := newTestStore(t)
+	err := st.ImportGrants(context.Background(), []Grant{
+		{
+			GrantID: 10, Sponsor: "GSPONSOR", Beneficiary: "GSTUDENT",
+			Institution: "GSCHOOL", Token: "CTOKEN", TermAmount: 100,
+			TermsTotal: 1, Status: "active", CreatedAt: 1000,
+		},
+		{
+			GrantID: 11, Sponsor: "GSPONSOR", Beneficiary: "GSTUDENT",
+			Institution: "GSCHOOL", Token: "CTOKEN", TermAmount: 100,
+			TermsTotal: 1 << 31, Status: "active", CreatedAt: 1000,
+		},
+	})
+	if err == nil {
+		t.Fatal("ImportGrants succeeded with an out-of-range row")
+	}
+	if _, err := st.Grant(context.Background(), 10); err == nil {
+		t.Fatal("first grant persisted after the second grant failed")
+	}
+}
+
 func TestConnectWithPoolConfig(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()

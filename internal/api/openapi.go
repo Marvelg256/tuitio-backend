@@ -286,6 +286,15 @@ func apiPathItems(prefix, opSuffix string, deprecated bool) map[string]any {
 					"404": errorResponse(),
 				}),
 		},
+		prefix + "/admin/grants/import": map[string]any{
+			"post": op("importGrants", "Validate and import grants against escrow contract state", nil,
+				map[string]any{
+					"200": responseRef("GrantImportResponse"),
+					"400": errorResponse(),
+					"500": errorResponse(),
+					"503": errorResponse(),
+				}),
+		},
 		prefix + "/activity": map[string]any{
 			"get": op("listActivity", "Recent indexed activity", paginationParams(),
 				map[string]any{"200": responseRef("ActivityPage"), "400": errorResponse()}),
@@ -487,6 +496,44 @@ func openAPISchemas() map[string]any {
 				"status":        str(),
 				"created_at":    integer64(),
 				"locked_amount": integer64(),
+			},
+		},
+		"Grants": arrayOf("Grant"),
+		"GrantImportInput": map[string]any{
+			"type": "object",
+			"required": []string{
+				"grant_id", "sponsor", "beneficiary", "institution", "token",
+				"term_amount", "terms_total", "next_term", "status", "created_at",
+			},
+			"properties": map[string]any{
+				"grant_id":    integer(),
+				"sponsor":     str(),
+				"beneficiary": str(),
+				"institution": str(),
+				"token":       str(),
+				"term_amount": integer(),
+				"terms_total": integer(),
+				"next_term":   integer(),
+				"status":      str(),
+				"created_at":  integer(),
+			},
+		},
+		"GrantImportItemResult": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"index":    integer(),
+				"grant_id": integer(),
+				"status":   str(),
+				"error":    str(),
+			},
+		},
+		"GrantImportResponse": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"total":     integer(),
+				"succeeded": integer(),
+				"failed":    integer(),
+				"results":   arrayOf("GrantImportItemResult"),
 			},
 		},
 		"GrantPage": pageOf("Grant"),

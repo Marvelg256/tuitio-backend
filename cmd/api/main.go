@@ -138,7 +138,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              net.JoinHostPort(cfg.Host, cfg.Port),
-		Handler:           api.NewHandler(apiServer, cfg.AllowedOrigins, cfg.CacheMaxAge),
+		Handler:           api.NewHandler(apiServer.SetGrantStateReader(esc), cfg.AllowedOrigins, cfg.CacheMaxAge),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

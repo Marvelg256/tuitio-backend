@@ -599,7 +599,34 @@ type SetGrantStatus struct {
 
 // ReconcileGrant overwrites a grant row with authoritative contract state.
 func (s *Store) ReconcileGrant(ctx context.Context, g Grant) error {
-	_, err := s.pool.Exec(ctx, `
+	return upsertGrant(ctx, s.pool, g)
+}
+
+// ImportGrants upserts all supplied chain-validated grants atomically.
+func (s *Store) ImportGrants(ctx context.Context, grants []Grant) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin grant import: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for i, g := range grants {
+		if err := upsertGrant(ctx, tx, g); err != nil {
+			return fmt.Errorf("upsert imported grant %d at index %d: %w", g.GrantID, i, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit grant import: %w", err)
+	}
+	return nil
+}
+
+type grantExecer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func upsertGrant(ctx context.Context, exec grantExecer, g Grant) error {
+	_, err := exec.Exec(ctx, `
 		INSERT INTO grants (grant_id, sponsor, beneficiary, institution, token,
 		                    term_amount, terms_total, next_term, status, created_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
